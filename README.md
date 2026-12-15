@@ -34,7 +34,7 @@ desktop entry uses the project’s current absolute path, so update `Exec` and
 `Icon` in `dictmog.desktop` if the project directory moves.
 
 The window shows a large animated waveform while recording. Click **Start
-recording** or press **Right Alt**, speak, and press **Right Alt** again. The
+recording** or press the configured hotkey, speak, and press it again. The
 transcription appears in the window and is typed at the focused cursor. Press
 **Esc** to exit. Audio files are deleted after each transcription attempt.
 
@@ -45,9 +45,9 @@ double-clicking copies that text to the clipboard. Individual entries can be
 deleted, and **Delete all history** requires confirmation. No audio is retained.
 
 The **Settings** button currently controls the microphone, transcription
-language, and whether results are inserted at the focused cursor. Settings are
-stored per user and survive restarts; the Right Alt hotkey remains fixed for
-now.
+language, cursor insertion, and start/stop hotkey. Microphones are saved by
+host API and device name rather than volatile device index. Settings are stored
+per user and survive restarts; the default hotkey is Right Alt.
 
 ## Setup
 

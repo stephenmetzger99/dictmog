@@ -26,6 +26,13 @@ from history import HistoryStore
 
 APP_DIR = Path(__file__).resolve().parent
 DEFAULT_MODEL = "deepdml/faster-whisper-large-v3-turbo-ct2"
+HOTKEY_OPTIONS = {
+    "alt_r": "Right Alt",
+    "ctrl_r": "Right Ctrl",
+    "f8": "F8",
+    "f9": "F9",
+    "f10": "F10",
+}
 
 
 @dataclass(frozen=True)
@@ -40,6 +47,7 @@ class Config:
     history_db: Path
     type_output: bool
     typing_interval: float
+    hotkey: str = "alt_r"
 
 
 def microphone_arg(value: str) -> str | int:
@@ -50,17 +58,25 @@ def microphone_arg(value: str) -> str | int:
         return value
 
 
+def device_identity(index: int, device: dict[str, Any] | None = None) -> str:
+    """Return a stable-enough identity based on host API and device name."""
+    device = device or sd.query_devices(index)
+    return f"{device['hostapi']}::{device['name']}"
+
+
 def resolve_microphone(requested: str | int | None) -> int | None:
     """Resolve a microphone name fragment to an input-capable device index."""
     if requested is None or isinstance(requested, int):
         return requested
 
     needle = requested.casefold()
-    matches = [
-        index
-        for index, device in enumerate(sd.query_devices())
-        if device["max_input_channels"] > 0 and needle in device["name"].casefold()
-    ]
+    matches = []
+    for index, device in enumerate(sd.query_devices()):
+        if device["max_input_channels"] <= 0:
+            continue
+        identity = device_identity(index, device).casefold()
+        if needle == identity or needle == device["name"].casefold() or needle in device["name"].casefold():
+            matches.append(index)
     if not matches:
         raise ValueError(f"No input device contains {requested!r}; use --list-devices")
     if len(matches) > 1:
@@ -72,6 +88,18 @@ def resolve_microphone(requested: str | int | None) -> int | None:
 def transcript_text(segments: Any) -> str:
     """Join Whisper segments without retaining its decorative whitespace."""
     return " ".join(segment.text.strip() for segment in segments if segment.text.strip())
+
+
+def key_matches_hotkey(key: Any, hotkey: str, keyboard_module: Any) -> bool:
+    """Match configured hotkey names without exposing pynput to settings."""
+    key_map = {
+        "alt_r": keyboard_module.Key.alt_r,
+        "ctrl_r": keyboard_module.Key.ctrl_r,
+        "f8": keyboard_module.Key.f8,
+        "f9": keyboard_module.Key.f9,
+        "f10": keyboard_module.Key.f10,
+    }
+    return key == key_map.get(hotkey, keyboard_module.Key.alt_r)
 
 
 def preload_cuda_libraries() -> None:
@@ -185,7 +213,7 @@ class DictMog:
                 return
 
         self._notify("recording", active=True)
-        print("\nRecording... Press Right Alt to stop.")
+        print(f"\nRecording... Press {HOTKEY_OPTIONS.get(self.config.hotkey, 'Right Alt')} to stop.")
 
     def stop_recording(self) -> None:
         with self.state_lock:
@@ -280,7 +308,7 @@ class DictMog:
         microphone_name = sd.query_devices(self.microphone, "input")["name"]
         print(f"Microphone: {microphone_name}")
         print("\ndictmog ready.")
-        print("Right Alt: start / stop recording")
+        print(f"{HOTKEY_OPTIONS.get(self.config.hotkey, 'Right Alt')}: start / stop recording")
         print("Esc: exit\n")
 
         def on_press(key: Any) -> bool | None:
@@ -289,7 +317,7 @@ class DictMog:
                     self.stop_recording()
                 print("\nExiting dictmog...")
                 return False
-            if key == keyboard.Key.alt_r and not self.hotkey_down:
+            if key_matches_hotkey(key, self.config.hotkey, keyboard) and not self.hotkey_down:
                 self.hotkey_down = True
                 if self.recording:
                     self.stop_recording()
@@ -298,7 +326,7 @@ class DictMog:
             return None
 
         def on_release(key: Any) -> None:
-            if key == keyboard.Key.alt_r:
+            if key_matches_hotkey(key, self.config.hotkey, keyboard):
                 self.hotkey_down = False
 
         with keyboard.Listener(on_press=on_press, on_release=on_release) as listener:
@@ -326,6 +354,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", type=Path, default=APP_DIR / "recordings")
     parser.add_argument("--history-db", type=Path, default=APP_DIR / "dictmog-history.sqlite3")
     parser.add_argument("--no-type", action="store_true", help="print transcription without typing it")
+    parser.add_argument("--hotkey", choices=tuple(HOTKEY_OPTIONS), default="alt_r")
     parser.add_argument("--typing-interval", type=float, default=0.001)
     return parser
 
@@ -347,6 +376,7 @@ def main(argv: list[str] | None = None) -> int:
         history_db=args.history_db.expanduser().resolve(),
         type_output=not args.no_type,
         typing_interval=max(0.0, args.typing_interval),
+        hotkey=args.hotkey,
     )
     try:
         DictMog(config).run()

@@ -43,7 +43,16 @@ except ImportError as error:  # pragma: no cover - exercised on an uninstalled s
         f"in .venv first ({error})."
     ) from error
 
-from dictmog import APP_DIR, DEFAULT_MODEL, Config, DictMog, microphone_arg
+from dictmog import (
+    APP_DIR,
+    DEFAULT_MODEL,
+    HOTKEY_OPTIONS,
+    Config,
+    DictMog,
+    device_identity,
+    key_matches_hotkey,
+    microphone_arg,
+)
 from history import HistoryEntry, HistoryStore
 from settings import UserSettings, load_settings, save_settings
 
@@ -260,7 +269,13 @@ class SettingsDialog(QDialog):
         self.type_output.setChecked(current.type_output)
         layout.addWidget(self.type_output)
 
-        layout.addWidget(QLabel("Hotkey: Right Alt (fixed for now)"))
+        layout.addWidget(QLabel("Start/stop hotkey"))
+        self.hotkey = QComboBox()
+        for value, label in HOTKEY_OPTIONS.items():
+            self.hotkey.addItem(label, value)
+        hotkey_index = self.hotkey.findData(current.hotkey)
+        self.hotkey.setCurrentIndex(max(0, hotkey_index))
+        layout.addWidget(self.hotkey)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
@@ -282,7 +297,9 @@ class SettingsDialog(QDialog):
         selected_index = -1
         for index, device in devices:
             self.microphone.addItem(device["name"], index)
-            if selected == index or selected == device["name"]:
+            identity = device_identity(index, device)
+            self.microphone.setItemData(self.microphone.count() - 1, identity)
+            if selected == index or selected == device["name"] or selected == identity:
                 selected_index = self.microphone.count() - 1
         self.microphone.setCurrentIndex(selected_index if selected_index >= 0 else 0)
 
@@ -291,6 +308,7 @@ class SettingsDialog(QDialog):
             microphone=self.microphone.currentData(),
             language=self.language.currentData(),
             type_output=self.type_output.isChecked(),
+            hotkey=self.hotkey.currentData(),
         )
 
 
@@ -384,7 +402,7 @@ class DictMogWindow(QMainWindow):
         controls.addWidget(self.settings_button)
         layout.addLayout(controls)
 
-        self.hint = QLabel("Right Alt starts/stops dictation  •  Esc exits")
+        self.hint = QLabel(f"{self.hotkey_label()} starts/stops dictation  •  Esc exits")
         self.hint.setObjectName("hint")
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.hint)
@@ -400,7 +418,7 @@ class DictMogWindow(QMainWindow):
         self.history_button.setText("History")
         self.history_button.setEnabled(True)
         self.settings_button.setEnabled(True)
-        self.status.setText("Ready — press Right Alt or click Start recording")
+        self.status.setText(f"Ready — press {self.hotkey_label()} or click Start recording")
         self._start_hotkeys()
 
     def _model_failed(self, message: str) -> None:
@@ -420,7 +438,9 @@ class DictMogWindow(QMainWindow):
         if event == "recording":
             active = bool(data.get("active"))
             self.waveform.set_active(active)
-            self.status.setText("Recording… press Right Alt to stop" if active else "Ready")
+            self.status.setText(
+                f"Recording… press {self.hotkey_label()} to stop" if active else "Ready"
+            )
             self.record_button.setText("Stop recording" if active else "Start recording")
         elif event == "processing":
             self.waveform.set_active(False)
@@ -434,7 +454,7 @@ class DictMogWindow(QMainWindow):
             self.status.setText("Something went wrong")
             self.hint.setText(str(data.get("message", "Unknown error")))
         elif event == "ready":
-            self.status.setText("Ready — press Right Alt or click Start recording")
+            self.status.setText(f"Ready — press {self.hotkey_label()} or click Start recording")
             self.record_button.setEnabled(True)
             self.record_button.setText("Start recording")
 
@@ -443,6 +463,9 @@ class DictMogWindow(QMainWindow):
             self.engine.stop_recording()
         else:
             self.engine.start_recording()
+
+    def hotkey_label(self) -> str:
+        return HOTKEY_OPTIONS.get(self.engine.config.hotkey, "Right Alt")
 
     def _show_history(self) -> None:
         dialog = HistoryDialog(self.engine.history, self)
@@ -487,6 +510,7 @@ class DictMogWindow(QMainWindow):
                 microphone=updated.microphone,
                 language=updated.language,
                 type_output=updated.type_output,
+                hotkey=updated.hotkey,
             )
             if updated.type_output and self.engine.keyboard is None:
                 from pynput.keyboard import Controller
@@ -496,7 +520,8 @@ class DictMogWindow(QMainWindow):
                 self.engine.keyboard = None
             self.user_settings = updated
             save_settings(updated)
-            self.hint.setText("Settings saved")
+            self.hint.setText(f"{self.hotkey_label()} starts/stops dictation  •  Esc exits")
+            self.status.setText("Settings saved")
         except Exception as error:
             self.hint.setText(f"Could not save settings: {error}")
 
@@ -511,7 +536,7 @@ class DictMogWindow(QMainWindow):
                 if key == keyboard.Key.esc:
                     self.exit_requested.emit()
                     return False
-                if key == keyboard.Key.alt_r and not hotkey_down:
+                if key_matches_hotkey(key, self.engine.config.hotkey, keyboard) and not hotkey_down:
                     hotkey_down = True
                     if self.engine.recording:
                         self.engine.stop_recording()
@@ -521,7 +546,7 @@ class DictMogWindow(QMainWindow):
 
             def on_release(key: Any) -> None:
                 nonlocal hotkey_down
-                if key == keyboard.Key.alt_r:
+                if key_matches_hotkey(key, self.engine.config.hotkey, keyboard):
                     hotkey_down = False
 
             with keyboard.Listener(on_press=on_press, on_release=on_release) as listener:
@@ -554,6 +579,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", type=Path, default=APP_DIR / "recordings")
     parser.add_argument("--history-db", type=Path, default=APP_DIR / "dictmog-history.sqlite3")
     parser.add_argument("--no-type", action="store_true")
+    parser.add_argument("--hotkey", choices=tuple(HOTKEY_OPTIONS), default=None)
     return parser
 
 
@@ -571,6 +597,7 @@ def main(argv: list[str] | None = None) -> int:
         history_db=args.history_db.expanduser().resolve(),
         type_output=not args.no_type and saved_settings.type_output,
         typing_interval=0.001,
+        hotkey=args.hotkey if args.hotkey is not None else saved_settings.hotkey,
     )
     app = QApplication(sys.argv)
     app.setApplicationName("dictmog")

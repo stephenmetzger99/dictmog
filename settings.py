@@ -14,6 +14,7 @@ class UserSettings:
     microphone: str | int | None = 10
     language: str | None = None
     type_output: bool = True
+    hotkey: str = "alt_r"
 
 
 def settings_path() -> Path:
@@ -40,6 +41,7 @@ def load_settings() -> UserSettings:
             microphone=data.get("microphone", 10),
             language=data.get("language"),
             type_output=bool(data.get("type_output", True)),
+            hotkey=str(data.get("hotkey", "alt_r")),
         )
     except (OSError, ValueError, TypeError):
         return UserSettings()
