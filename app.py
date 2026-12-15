@@ -10,6 +10,9 @@ import argparse
 import math
 import sys
 import threading
+import json
+import urllib.error
+import urllib.request
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -33,6 +36,7 @@ try:
         QListWidgetItem,
         QPlainTextEdit,
         QPushButton,
+        QSpinBox,
         QSizePolicy,
         QVBoxLayout,
         QWidget,
@@ -55,6 +59,27 @@ from dictmog import (
 )
 from history import HistoryEntry, HistoryStore
 from settings import UserSettings, load_settings, save_settings
+
+
+def fetch_local_models(host: str, port: int) -> list[str]:
+    """Fetch model IDs from an OpenAI-compatible local server."""
+    host = host.strip()
+    if not host:
+        raise ValueError("Host cannot be empty")
+    url = f"http://{host}:{int(port)}/v1/models"
+    try:
+        with urllib.request.urlopen(url, timeout=3) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.URLError as error:
+        raise ConnectionError(f"Could not connect to {url}: {error.reason}") from error
+    except (OSError, ValueError) as error:
+        raise ConnectionError(f"Could not read models from {url}: {error}") from error
+
+    models = payload.get("data", [])
+    if not isinstance(models, list):
+        raise ValueError("Server returned an invalid /v1/models response")
+    model_ids = [str(model["id"]) for model in models if isinstance(model, dict) and model.get("id")]
+    return model_ids
 
 
 class Waveform(QWidget):
@@ -276,6 +301,34 @@ class SettingsDialog(QDialog):
         hotkey_index = self.hotkey.findData(current.hotkey)
         self.hotkey.setCurrentIndex(max(0, hotkey_index))
         layout.addWidget(self.hotkey)
+
+        layout.addWidget(QLabel("Local AI server (OpenAI-compatible)"))
+        ai_connection_row = QHBoxLayout()
+        self.ai_host = QLineEdit(current.local_ai_host)
+        self.ai_host.setPlaceholderText("Host, e.g. 127.0.0.1")
+        ai_connection_row.addWidget(self.ai_host, 1)
+        self.ai_port = QSpinBox()
+        self.ai_port.setRange(1, 65535)
+        self.ai_port.setValue(current.local_ai_port)
+        self.ai_port.setPrefix("Port ")
+        ai_connection_row.addWidget(self.ai_port)
+        layout.addLayout(ai_connection_row)
+
+        ai_model_row = QHBoxLayout()
+        self.ai_model = QComboBox()
+        self.ai_model.setEditable(True)
+        self.ai_model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        if current.local_ai_model:
+            self.ai_model.addItem(current.local_ai_model)
+        self.ai_model.setCurrentText(current.local_ai_model)
+        ai_model_row.addWidget(self.ai_model, 1)
+        refresh_models = QPushButton("Refresh models")
+        refresh_models.clicked.connect(self._refresh_models)
+        ai_model_row.addWidget(refresh_models)
+        layout.addLayout(ai_model_row)
+        self.ai_status = QLabel("Not connected")
+        self.ai_status.setObjectName("hint")
+        layout.addWidget(self.ai_status)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
@@ -309,7 +362,27 @@ class SettingsDialog(QDialog):
             language=self.language.currentData(),
             type_output=self.type_output.isChecked(),
             hotkey=self.hotkey.currentData(),
+            local_ai_host=self.ai_host.text().strip(),
+            local_ai_port=self.ai_port.value(),
+            local_ai_model=self.ai_model.currentText().strip(),
         )
+
+    def _refresh_models(self) -> None:
+        try:
+            models = fetch_local_models(self.ai_host.text(), self.ai_port.value())
+            selected = self.ai_model.currentText().strip()
+            self.ai_model.clear()
+            self.ai_model.addItems(models)
+            if selected and selected not in models:
+                self.ai_model.addItem(selected)
+            self.ai_model.setCurrentText(selected if selected else (models[0] if models else ""))
+            self.ai_status.setText(
+                f"Connected — {len(models)} model(s) found"
+                if models
+                else "Connected — no models reported"
+            )
+        except Exception as error:
+            self.ai_status.setText(str(error))
 
 
 class DictMogWindow(QMainWindow):
@@ -511,6 +584,9 @@ class DictMogWindow(QMainWindow):
                 language=updated.language,
                 type_output=updated.type_output,
                 hotkey=updated.hotkey,
+                local_ai_host=updated.local_ai_host,
+                local_ai_port=updated.local_ai_port,
+                local_ai_model=updated.local_ai_model,
             )
             if updated.type_output and self.engine.keyboard is None:
                 from pynput.keyboard import Controller
@@ -598,6 +674,9 @@ def main(argv: list[str] | None = None) -> int:
         type_output=not args.no_type and saved_settings.type_output,
         typing_interval=0.001,
         hotkey=args.hotkey if args.hotkey is not None else saved_settings.hotkey,
+        local_ai_host=saved_settings.local_ai_host,
+        local_ai_port=saved_settings.local_ai_port,
+        local_ai_model=saved_settings.local_ai_model,
     )
     app = QApplication(sys.argv)
     app.setApplicationName("dictmog")

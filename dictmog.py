@@ -48,6 +48,9 @@ class Config:
     type_output: bool
     typing_interval: float
     hotkey: str = "alt_r"
+    local_ai_host: str = "127.0.0.1"
+    local_ai_port: int = 8080
+    local_ai_model: str = ""
 
 
 def microphone_arg(value: str) -> str | int:

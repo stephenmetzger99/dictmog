@@ -15,6 +15,9 @@ class UserSettings:
     language: str | None = None
     type_output: bool = True
     hotkey: str = "alt_r"
+    local_ai_host: str = "127.0.0.1"
+    local_ai_port: int = 8080
+    local_ai_model: str = ""
 
 
 def settings_path() -> Path:
@@ -42,6 +45,9 @@ def load_settings() -> UserSettings:
             language=data.get("language"),
             type_output=bool(data.get("type_output", True)),
             hotkey=str(data.get("hotkey", "alt_r")),
+            local_ai_host=str(data.get("local_ai_host", "127.0.0.1")),
+            local_ai_port=int(data.get("local_ai_port", 8080)),
+            local_ai_model=str(data.get("local_ai_model", "")),
         )
     except (OSError, ValueError, TypeError):
         return UserSettings()

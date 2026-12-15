@@ -49,6 +49,10 @@ language, cursor insertion, and start/stop hotkey. Microphones are saved by
 host API and device name rather than volatile device index. Settings are stored
 per user and survive restarts; the default hotkey is Right Alt.
 
+Settings also accepts an OpenAI-compatible local AI server. For the current
+llama.cpp setup, use host `127.0.0.1`, port `8080`, then press **Refresh
+models** to populate the model selector from `/v1/models`.
+
 ## Setup
 
 For a new supported Ubuntu computer, run the included installer from the
