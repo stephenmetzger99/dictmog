@@ -93,6 +93,14 @@ class HistoryStore:
             ).fetchall()
         return [self._entry(row) for row in rows]
 
+    def delete(self, entry_id: int) -> None:
+        with self.lock, self._connect() as connection:
+            connection.execute("DELETE FROM dictations WHERE id = ?", (entry_id,))
+
+    def delete_all(self) -> None:
+        with self.lock, self._connect() as connection:
+            connection.execute("DELETE FROM dictations")
+
     @staticmethod
     def _entry(row: sqlite3.Row) -> HistoryEntry:
         return HistoryEntry(

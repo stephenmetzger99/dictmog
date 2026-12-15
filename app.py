@@ -10,6 +10,7 @@ import argparse
 import math
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -19,10 +20,14 @@ try:
     from PySide6.QtWidgets import (
         QApplication,
         QDialog,
+        QDialogButtonBox,
         QFrame,
         QHBoxLayout,
         QLabel,
         QMainWindow,
+        QMessageBox,
+        QComboBox,
+        QCheckBox,
         QLineEdit,
         QListWidget,
         QListWidgetItem,
@@ -40,6 +45,7 @@ except ImportError as error:  # pragma: no cover - exercised on an uninstalled s
 
 from dictmog import APP_DIR, DEFAULT_MODEL, Config, DictMog, microphone_arg
 from history import HistoryEntry, HistoryStore
+from settings import UserSettings, load_settings, save_settings
 
 
 class Waveform(QWidget):
@@ -133,6 +139,12 @@ class HistoryDialog(QDialog):
         self.copy_button = QPushButton("Copy selected")
         self.copy_button.clicked.connect(self.copy_selected)
         controls.addWidget(self.copy_button)
+        self.delete_button = QPushButton("Delete selected")
+        self.delete_button.clicked.connect(self.delete_selected)
+        controls.addWidget(self.delete_button)
+        self.delete_all_button = QPushButton("Delete all history")
+        self.delete_all_button.clicked.connect(self.delete_all)
+        controls.addWidget(self.delete_all_button)
         close_button = QPushButton("Close")
         close_button.clicked.connect(self.close)
         controls.addWidget(close_button)
@@ -158,6 +170,7 @@ class HistoryDialog(QDialog):
             preview = preview[:100].rstrip() + "…"
         item = QListWidgetItem(f"{timestamp}  —  {preview}")
         item.setData(Qt.ItemDataRole.UserRole, entry.text)
+        item.setData(Qt.ItemDataRole.UserRole + 1, entry.entry_id)
         self.entries.addItem(item)
 
     def show_entry(self, item: QListWidgetItem) -> None:
@@ -176,6 +189,110 @@ class HistoryDialog(QDialog):
         if item is not None:
             self.copy_entry(item)
 
+    def delete_selected(self) -> None:
+        item = self.entries.currentItem()
+        if item is None:
+            return
+        entry_id = item.data(Qt.ItemDataRole.UserRole + 1)
+        if entry_id is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Delete dictation?",
+            "Delete the selected dictation from history?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.store.delete(int(entry_id))
+            self.detail.clear()
+            self.detail.setVisible(False)
+            self.refresh()
+
+    def delete_all(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Delete all history?",
+            "This permanently deletes every saved dictation. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.store.delete_all()
+            self.detail.clear()
+            self.detail.setVisible(False)
+            self.refresh()
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, current: UserSettings, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("dictmog settings")
+        self.setMinimumWidth(440)
+        layout = QVBoxLayout(self)
+
+        layout.addWidget(QLabel("Microphone"))
+        self.microphone = QComboBox()
+        self._populate_microphones(current.microphone)
+        microphone_row = QHBoxLayout()
+        microphone_row.addWidget(self.microphone, 1)
+        refresh_microphones = QPushButton("Refresh")
+        refresh_microphones.clicked.connect(
+            lambda: self._populate_microphones(self.microphone.currentData())
+        )
+        microphone_row.addWidget(refresh_microphones)
+        layout.addLayout(microphone_row)
+
+        layout.addWidget(QLabel("Transcription language"))
+        self.language = QComboBox()
+        self.language.addItem("Auto-detect", None)
+        self.language.addItem("English", "en")
+        self.language.addItem("Spanish", "es")
+        self.language.addItem("French", "fr")
+        self.language.addItem("German", "de")
+        self.language.addItem("Italian", "it")
+        self.language.addItem("Portuguese", "pt")
+        language_index = self.language.findData(current.language)
+        self.language.setCurrentIndex(max(0, language_index))
+        layout.addWidget(self.language)
+
+        self.type_output = QCheckBox("Insert transcriptions at the focused cursor")
+        self.type_output.setChecked(current.type_output)
+        layout.addWidget(self.type_output)
+
+        layout.addWidget(QLabel("Hotkey: Right Alt (fixed for now)"))
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _populate_microphones(self, selected: str | int | None) -> None:
+        self.microphone.clear()
+        self.microphone.addItem("System default microphone", None)
+        try:
+            devices = [
+                (index, device)
+                for index, device in enumerate(__import__("sounddevice").query_devices())
+                if device["max_input_channels"] > 0
+            ]
+        except Exception:
+            devices = []
+        selected_index = -1
+        for index, device in devices:
+            self.microphone.addItem(device["name"], index)
+            if selected == index or selected == device["name"]:
+                selected_index = self.microphone.count() - 1
+        self.microphone.setCurrentIndex(selected_index if selected_index >= 0 else 0)
+
+    def values(self) -> UserSettings:
+        return UserSettings(
+            microphone=self.microphone.currentData(),
+            language=self.language.currentData(),
+            type_output=self.type_output.isChecked(),
+        )
+
 
 class DictMogWindow(QMainWindow):
     engine_event = Signal(str, object)
@@ -184,9 +301,11 @@ class DictMogWindow(QMainWindow):
     def __init__(self, engine: DictMog) -> None:
         super().__init__()
         self.engine = engine
+        self.user_settings = load_settings()
         self.hotkey_listener: Any = None
         self.hotkey_thread: threading.Thread | None = None
         self.loading: ModelLoader | None = None
+        self.settings_dialog: SettingsDialog | None = None
         self.setWindowTitle("dictmog")
         self.setWindowIcon(QIcon(str(APP_DIR / "dictmog.svg")))
         self.setMinimumSize(650, 610)
@@ -253,11 +372,16 @@ class DictMogWindow(QMainWindow):
         self.record_button.setMinimumHeight(46)
         self.record_button.clicked.connect(self._toggle_recording)
         controls.addWidget(self.record_button)
-        self.history_button = QPushButton("History (coming soon)")
+        self.history_button = QPushButton("History")
         self.history_button.setEnabled(False)
         self.history_button.setMinimumHeight(46)
         self.history_button.clicked.connect(self._show_history)
         controls.addWidget(self.history_button)
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.setEnabled(False)
+        self.settings_button.setMinimumHeight(46)
+        self.settings_button.clicked.connect(self._show_settings)
+        controls.addWidget(self.settings_button)
         layout.addLayout(controls)
 
         self.hint = QLabel("Right Alt starts/stops dictation  •  Esc exits")
@@ -275,6 +399,7 @@ class DictMogWindow(QMainWindow):
         self._set_loading(False)
         self.history_button.setText("History")
         self.history_button.setEnabled(True)
+        self.settings_button.setEnabled(True)
         self.status.setText("Ready — press Right Alt or click Start recording")
         self._start_hotkeys()
 
@@ -282,6 +407,7 @@ class DictMogWindow(QMainWindow):
         self._set_loading(False)
         self.history_button.setEnabled(True)
         self.history_button.setText("History")
+        self.settings_button.setEnabled(True)
         self.status.setText("Could not load model")
         self.hint.setText(message)
         self.record_button.setEnabled(False)
@@ -321,6 +447,58 @@ class DictMogWindow(QMainWindow):
     def _show_history(self) -> None:
         dialog = HistoryDialog(self.engine.history, self)
         dialog.exec()
+
+    def _show_settings(self) -> None:
+        if self.engine.recording or self.engine.processing:
+            self.status.setText("Finish the current dictation before changing settings")
+            return
+        if self.settings_dialog is not None:
+            self.settings_dialog.raise_()
+            self.settings_dialog.activateWindow()
+            return
+
+        try:
+            self.settings_dialog = SettingsDialog(self.user_settings, self)
+            self.settings_dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+            self.settings_dialog.accepted.connect(self._apply_settings)
+            self.settings_dialog.finished.connect(self._settings_dialog_closed)
+            self.settings_dialog.show()
+            self.settings_dialog.raise_()
+            self.settings_dialog.activateWindow()
+        except Exception as error:
+            self.settings_dialog = None
+            self.status.setText("Could not open settings")
+            self.hint.setText(str(error))
+
+    def _settings_dialog_closed(self) -> None:
+        self.settings_dialog = None
+
+    def _apply_settings(self) -> None:
+        if self.settings_dialog is None:
+            return
+        updated = self.settings_dialog.values()
+        try:
+            from dictmog import resolve_microphone
+
+            microphone = resolve_microphone(updated.microphone)
+            self.engine.microphone = microphone
+            self.engine.config = replace(
+                self.engine.config,
+                microphone=updated.microphone,
+                language=updated.language,
+                type_output=updated.type_output,
+            )
+            if updated.type_output and self.engine.keyboard is None:
+                from pynput.keyboard import Controller
+
+                self.engine.keyboard = Controller()
+            elif not updated.type_output:
+                self.engine.keyboard = None
+            self.user_settings = updated
+            save_settings(updated)
+            self.hint.setText("Settings saved")
+        except Exception as error:
+            self.hint.setText(f"Could not save settings: {error}")
 
     def _start_hotkeys(self) -> None:
         from pynput import keyboard
@@ -367,7 +545,7 @@ class DictMogWindow(QMainWindow):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="dictmog desktop application")
-    parser.add_argument("--microphone", type=microphone_arg, default=microphone_arg("10"))
+    parser.add_argument("--microphone", type=microphone_arg, default=None)
     parser.add_argument("--sample-rate", type=int, default=44100)
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--device-type", choices=("cuda", "cpu"), default="cuda")
@@ -381,16 +559,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    saved_settings = load_settings()
     config = Config(
-        microphone=args.microphone,
+        microphone=args.microphone if args.microphone is not None else saved_settings.microphone,
         sample_rate=args.sample_rate,
         model_name=args.model,
         device_type=args.device_type,
         compute_type=args.compute_type,
-        language=args.language,
+        language=args.language if args.language is not None else saved_settings.language,
         output_dir=args.output_dir.expanduser().resolve(),
         history_db=args.history_db.expanduser().resolve(),
-        type_output=not args.no_type,
+        type_output=not args.no_type and saved_settings.type_output,
         typing_interval=0.001,
     )
     app = QApplication(sys.argv)

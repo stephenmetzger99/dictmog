@@ -41,7 +41,13 @@ transcription appears in the window and is typed at the focused cursor. Press
 Completed transcriptions are stored locally in `dictmog-history.sqlite3`, a
 SQLite database inside the project directory. The **History** button opens a
 searchable list with a short preview. Clicking an entry expands its full text;
-double-clicking copies that text to the clipboard. No audio is retained.
+double-clicking copies that text to the clipboard. Individual entries can be
+deleted, and **Delete all history** requires confirmation. No audio is retained.
+
+The **Settings** button currently controls the microphone, transcription
+language, and whether results are inserted at the focused cursor. Settings are
+stored per user and survive restarts; the Right Alt hotkey remains fixed for
+now.
 
 ## Setup
 

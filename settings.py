@@ -1,0 +1,51 @@
+"""Small, platform-neutral user settings store for dictmog."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+
+@dataclass
+class UserSettings:
+    microphone: str | int | None = 10
+    language: str | None = None
+    type_output: bool = True
+
+
+def settings_path() -> Path:
+    if os.name == "nt":
+        root = Path(os.environ.get("APPDATA", Path.home()))
+    elif sys_platform() == "darwin":
+        root = Path.home() / "Library" / "Application Support"
+    else:
+        root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return root / "dictmog" / "settings.json"
+
+
+def sys_platform() -> str:
+    # Kept behind a function to make platform selection easy to replace later.
+    import sys
+
+    return sys.platform
+
+
+def load_settings() -> UserSettings:
+    try:
+        data: dict[str, Any] = json.loads(settings_path().read_text())
+        return UserSettings(
+            microphone=data.get("microphone", 10),
+            language=data.get("language"),
+            type_output=bool(data.get("type_output", True)),
+        )
+    except (OSError, ValueError, TypeError):
+        return UserSettings()
+
+
+def save_settings(settings: UserSettings) -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(asdict(settings), indent=2) + "\n")
