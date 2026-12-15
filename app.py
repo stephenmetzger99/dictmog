@@ -1,0 +1,407 @@
+"""DictMog desktop application.
+
+The transcription engine remains in :mod:`dictmog`; this module is only the
+cross-platform desktop shell around its current actions.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+try:
+    from PySide6.QtCore import QLineF, QThread, QTimer, Qt, Signal
+    from PySide6.QtGui import QColor, QIcon, QPainter, QPen
+    from PySide6.QtWidgets import (
+        QApplication,
+        QDialog,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QMainWindow,
+        QLineEdit,
+        QListWidget,
+        QListWidgetItem,
+        QPlainTextEdit,
+        QPushButton,
+        QSizePolicy,
+        QVBoxLayout,
+        QWidget,
+    )
+except ImportError as error:  # pragma: no cover - exercised on an uninstalled setup
+    raise SystemExit(
+        "DictMog's desktop UI requires PySide6. Install the project requirements "
+        f"in .venv first ({error})."
+    ) from error
+
+from dictmog import APP_DIR, DEFAULT_MODEL, Config, DictMog, microphone_arg
+from history import HistoryEntry, HistoryStore
+
+
+class Waveform(QWidget):
+    """Large animated sine-wave recording indicator."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.active = False
+        self.phase = 0.0
+        self.level = 0.72
+        self.setMinimumHeight(230)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._animate)
+        self.timer.start(30)
+
+    def set_active(self, active: bool) -> None:
+        self.active = active
+        self.update()
+
+    def set_level(self, level: float) -> None:
+        self.level = max(0.0, min(1.0, level))
+        self.update()
+
+    def _animate(self) -> None:
+        if self.active:
+            self.phase += 0.18
+        self.update()
+
+    def paintEvent(self, event: Any) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#10131a"))
+
+        center = self.height() / 2
+        width = self.width()
+        amplitude = self.height() * ((0.08 + self.level * 0.34) if self.active else 0.035)
+        color = QColor("#66e3c4" if self.active else "#38414f")
+        pen = QPen(color, 5 if self.active else 3)
+        painter.setPen(pen)
+
+        points = []
+        for x in range(0, width + 2, 3):
+            progress = x / max(width, 1)
+            envelope = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(progress * 9.0))
+            y = center + amplitude * envelope * math.sin(progress * 22.0 + self.phase)
+            points.append((x, y))
+        for first, second in zip(points, points[1:]):
+            painter.drawLine(QLineF(first[0], first[1], second[0], second[1]))
+
+
+class ModelLoader(QThread):
+    loaded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, engine: DictMog) -> None:
+        super().__init__()
+        self.engine = engine
+
+    def run(self) -> None:
+        try:
+            self.engine.load()
+            self.loaded.emit(self.engine)
+        except Exception as error:
+            self.failed.emit(str(error))
+
+
+class HistoryDialog(QDialog):
+    def __init__(self, store: HistoryStore, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.store = store
+        self.setWindowTitle("DictMog history")
+        self.resize(680, 460)
+        layout = QVBoxLayout(self)
+        self.search_box = QLineEdit()
+        self.search_box.setPlaceholderText("Search your dictation history…")
+        self.search_box.textChanged.connect(self.refresh)
+        layout.addWidget(self.search_box)
+        self.entries = QListWidget()
+        self.entries.itemClicked.connect(self.show_entry)
+        self.entries.itemDoubleClicked.connect(self.copy_entry)
+        layout.addWidget(self.entries)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setPlaceholderText("Select a dictation to view the full text.")
+        self.detail.setVisible(False)
+        self.detail.setMaximumHeight(150)
+        layout.addWidget(self.detail)
+        controls = QHBoxLayout()
+        self.copy_button = QPushButton("Copy selected")
+        self.copy_button.clicked.connect(self.copy_selected)
+        controls.addWidget(self.copy_button)
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(self.close)
+        controls.addWidget(close_button)
+        layout.addLayout(controls)
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.entries.clear()
+        try:
+            results = self.store.search(self.search_box.text())
+        except Exception as error:
+            item = QListWidgetItem(f"Could not read history: {error}")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.entries.addItem(item)
+            return
+        for entry in results:
+            self._add_entry(entry)
+
+    def _add_entry(self, entry: HistoryEntry) -> None:
+        timestamp = entry.created_at.replace("T", " ").replace("+00:00", " UTC")
+        preview = " ".join(entry.text.split())
+        if len(preview) > 100:
+            preview = preview[:100].rstrip() + "…"
+        item = QListWidgetItem(f"{timestamp}  —  {preview}")
+        item.setData(Qt.ItemDataRole.UserRole, entry.text)
+        self.entries.addItem(item)
+
+    def show_entry(self, item: QListWidgetItem) -> None:
+        text = item.data(Qt.ItemDataRole.UserRole)
+        if text:
+            self.detail.setPlainText(str(text))
+            self.detail.setVisible(True)
+
+    def copy_entry(self, item: QListWidgetItem) -> None:
+        text = item.data(Qt.ItemDataRole.UserRole)
+        if text:
+            QApplication.clipboard().setText(str(text))
+
+    def copy_selected(self) -> None:
+        item = self.entries.currentItem()
+        if item is not None:
+            self.copy_entry(item)
+
+
+class DictMogWindow(QMainWindow):
+    engine_event = Signal(str, object)
+    exit_requested = Signal()
+
+    def __init__(self, engine: DictMog) -> None:
+        super().__init__()
+        self.engine = engine
+        self.hotkey_listener: Any = None
+        self.hotkey_thread: threading.Thread | None = None
+        self.loading: ModelLoader | None = None
+        self.setWindowTitle("DictMog")
+        self.setWindowIcon(QIcon(str(APP_DIR / "dictmog.svg")))
+        self.setMinimumSize(650, 610)
+        self.resize(780, 720)
+        self.setStyleSheet(
+            """
+            QMainWindow, QWidget { background: #171a21; color: #edf2f7; }
+            QLabel#title { font-size: 30px; font-weight: 700; }
+            QLabel#subtitle { color: #9da8b8; font-size: 14px; }
+            QLabel#status { color: #66e3c4; font-size: 18px; font-weight: 600; }
+            QLabel#hint { color: #7f8b9c; font-size: 13px; }
+            QFrame#card { background: #10131a; border: 1px solid #2b3442; border-radius: 14px; }
+            QPlainTextEdit { background: #10131a; border: 1px solid #2b3442; border-radius: 10px; padding: 9px; }
+            QPushButton { background: #66e3c4; color: #10131a; border: 0; border-radius: 9px; padding: 11px 20px; font-weight: 700; }
+            QPushButton:hover { background: #8af0d6; }
+            QPushButton:disabled { background: #35404c; color: #7f8b9c; }
+            """
+        )
+        self._build_ui()
+        self.engine.set_event_handler(self._engine_event)
+        self.exit_requested.connect(self.close)
+        self.level_timer = QTimer(self)
+        self.level_timer.timeout.connect(lambda: self.waveform.set_level(self.engine.audio_level))
+        self.level_timer.start(45)
+        self._set_loading(True)
+        self.loading = ModelLoader(engine)
+        self.loading.loaded.connect(self._model_ready)
+        self.loading.failed.connect(self._model_failed)
+        self.loading.start()
+
+    def _build_ui(self) -> None:
+        root = QWidget()
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(34, 28, 34, 28)
+        layout.setSpacing(16)
+
+        title = QLabel("DictMog")
+        title.setObjectName("title")
+        layout.addWidget(title)
+        subtitle = QLabel("Private, local voice dictation")
+        subtitle.setObjectName("subtitle")
+        layout.addWidget(subtitle)
+
+        card = QFrame()
+        card.setObjectName("card")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(18, 18, 18, 18)
+        self.waveform = Waveform()
+        card_layout.addWidget(self.waveform)
+        self.status = QLabel("Loading transcription model…")
+        self.status.setObjectName("status")
+        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        card_layout.addWidget(self.status)
+        layout.addWidget(card, 1)
+
+        self.transcript = QPlainTextEdit()
+        self.transcript.setReadOnly(True)
+        self.transcript.setPlaceholderText("Your latest transcription will appear here.")
+        self.transcript.setMinimumHeight(105)
+        layout.addWidget(self.transcript)
+
+        controls = QHBoxLayout()
+        self.record_button = QPushButton("Start recording")
+        self.record_button.setMinimumHeight(46)
+        self.record_button.clicked.connect(self._toggle_recording)
+        controls.addWidget(self.record_button)
+        self.history_button = QPushButton("History (coming soon)")
+        self.history_button.setEnabled(False)
+        self.history_button.setMinimumHeight(46)
+        self.history_button.clicked.connect(self._show_history)
+        controls.addWidget(self.history_button)
+        layout.addLayout(controls)
+
+        self.hint = QLabel("Right Alt starts/stops dictation  •  Esc exits")
+        self.hint.setObjectName("hint")
+        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.hint)
+        self.setCentralWidget(root)
+
+    def _set_loading(self, loading: bool) -> None:
+        self.record_button.setEnabled(not loading)
+        self.record_button.setText("Loading…" if loading else "Start recording")
+
+    def _model_ready(self, engine: DictMog) -> None:
+        del engine
+        self._set_loading(False)
+        self.history_button.setText("History")
+        self.history_button.setEnabled(True)
+        self.status.setText("Ready — press Right Alt or click Start recording")
+        self._start_hotkeys()
+
+    def _model_failed(self, message: str) -> None:
+        self._set_loading(False)
+        self.history_button.setEnabled(True)
+        self.history_button.setText("History")
+        self.status.setText("Could not load model")
+        self.hint.setText(message)
+        self.record_button.setEnabled(False)
+
+    def _engine_event(self, event: str, **payload: Any) -> None:
+        self.engine_event.emit(event, payload)
+
+    def _on_engine_event(self, event: str, payload: object) -> None:
+        data = payload if isinstance(payload, dict) else {}
+        if event == "recording":
+            active = bool(data.get("active"))
+            self.waveform.set_active(active)
+            self.status.setText("Recording… press Right Alt to stop" if active else "Ready")
+            self.record_button.setText("Stop recording" if active else "Start recording")
+        elif event == "processing":
+            self.waveform.set_active(False)
+            self.status.setText("Transcribing locally…")
+            self.record_button.setEnabled(False)
+        elif event == "transcript":
+            text = str(data.get("text", ""))
+            if text:
+                self.transcript.setPlainText(text)
+        elif event == "error":
+            self.status.setText("Something went wrong")
+            self.hint.setText(str(data.get("message", "Unknown error")))
+        elif event == "ready":
+            self.status.setText("Ready — press Right Alt or click Start recording")
+            self.record_button.setEnabled(True)
+            self.record_button.setText("Start recording")
+
+    def _toggle_recording(self) -> None:
+        if self.engine.recording:
+            self.engine.stop_recording()
+        else:
+            self.engine.start_recording()
+
+    def _show_history(self) -> None:
+        dialog = HistoryDialog(self.engine.history, self)
+        dialog.exec()
+
+    def _start_hotkeys(self) -> None:
+        from pynput import keyboard
+
+        def listen() -> None:
+            hotkey_down = False
+
+            def on_press(key: Any) -> bool | None:
+                nonlocal hotkey_down
+                if key == keyboard.Key.esc:
+                    self.exit_requested.emit()
+                    return False
+                if key == keyboard.Key.alt_r and not hotkey_down:
+                    hotkey_down = True
+                    if self.engine.recording:
+                        self.engine.stop_recording()
+                    else:
+                        self.engine.start_recording()
+                return None
+
+            def on_release(key: Any) -> None:
+                nonlocal hotkey_down
+                if key == keyboard.Key.alt_r:
+                    hotkey_down = False
+
+            with keyboard.Listener(on_press=on_press, on_release=on_release) as listener:
+                self.hotkey_listener = listener
+                listener.join()
+
+        self.hotkey_thread = threading.Thread(target=listen, name="dictmog-hotkeys", daemon=True)
+        self.hotkey_thread.start()
+
+    def closeEvent(self, event: Any) -> None:
+        if self.engine.recording:
+            self.engine.stop_recording()
+        if self.hotkey_listener is not None:
+            self.hotkey_listener.stop()
+        if self.loading is not None and self.loading.isRunning():
+            self.loading.wait(1000)
+        if self.engine.worker is not None and self.engine.worker.is_alive():
+            self.engine.worker.join(timeout=2)
+        event.accept()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="DictMog desktop application")
+    parser.add_argument("--microphone", type=microphone_arg, default=microphone_arg("10"))
+    parser.add_argument("--sample-rate", type=int, default=44100)
+    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--device-type", choices=("cuda", "cpu"), default="cuda")
+    parser.add_argument("--compute-type", default="int8_float32")
+    parser.add_argument("--language")
+    parser.add_argument("--output-dir", type=Path, default=APP_DIR / "recordings")
+    parser.add_argument("--history-db", type=Path, default=APP_DIR / "dictmog-history.sqlite3")
+    parser.add_argument("--no-type", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    config = Config(
+        microphone=args.microphone,
+        sample_rate=args.sample_rate,
+        model_name=args.model,
+        device_type=args.device_type,
+        compute_type=args.compute_type,
+        language=args.language,
+        output_dir=args.output_dir.expanduser().resolve(),
+        history_db=args.history_db.expanduser().resolve(),
+        type_output=not args.no_type,
+        typing_interval=0.001,
+    )
+    app = QApplication(sys.argv)
+    app.setApplicationName("DictMog")
+    app.setDesktopFileName("dictmog")
+    app.setWindowIcon(QIcon(str(APP_DIR / "dictmog.svg")))
+    window = DictMogWindow(DictMog(config))
+    window.engine_event.connect(window._on_engine_event)
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

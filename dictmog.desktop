@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DictMog
+Comment=Local voice dictation
+Exec=/home/smmky/dictmog/run.sh
+Icon=/home/smmky/dictmog/dictmog.svg
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+StartupWMClass=dictmog
