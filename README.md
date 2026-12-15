@@ -1,6 +1,6 @@
-# DictMog
+# dictmog
 
-DictMog is a local desktop push-to-dictate application. It records from your
+dictmog is a local desktop push-to-dictate application. It records from your
 microphone, transcribes locally with Faster-Whisper, and types the result into
 the currently focused application. The desktop shell is Python/PySide6; the
 transcription engine remains in `dictmog.py`.
@@ -20,7 +20,7 @@ The launcher uses the project’s existing virtual environment:
 ./run.sh
 ```
 
-To make Ubuntu’s application launcher and taskbar use the DictMog icon, install
+To make Ubuntu’s application launcher and taskbar use the dictmog icon, install
 the included desktop entry for your user account:
 
 ```bash
@@ -29,7 +29,7 @@ cp dictmog.desktop ~/.local/share/applications/dictmog.desktop
 update-desktop-database ~/.local/share/applications 2>/dev/null || true
 ```
 
-After installing it, launch **DictMog** from the Applications overview. The
+After installing it, launch **dictmog** from the Applications overview. The
 desktop entry uses the project’s current absolute path, so update `Exec` and
 `Icon` in `dictmog.desktop` if the project directory moves.
 
@@ -53,7 +53,7 @@ project directory:
 ```
 
 It installs the required Ubuntu libraries, creates or reuses `.venv`, installs
-the Python dependencies, and registers DictMog in the application menu. Use
+the Python dependencies, and registers dictmog in the application menu. Use
 `./install.sh --no-system-deps` when the system libraries are already present,
 or `./install.sh --no-desktop` when application-menu integration is not wanted.
 

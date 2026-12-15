@@ -135,7 +135,7 @@ class DictMog:
         if self.config.device_type == "cuda":
             preload_cuda_libraries()
 
-        print("Loading DictMog...")
+        print("Loading dictmog...")
         print(f"Loading model: {self.config.model_name}")
         self.model = WhisperModel(
             self.config.model_name,
@@ -279,7 +279,7 @@ class DictMog:
         self.load()
         microphone_name = sd.query_devices(self.microphone, "input")["name"]
         print(f"Microphone: {microphone_name}")
-        print("\nDictMog ready.")
+        print("\ndictmog ready.")
         print("Right Alt: start / stop recording")
         print("Esc: exit\n")
 
@@ -287,7 +287,7 @@ class DictMog:
             if key == keyboard.Key.esc:
                 if self.recording:
                     self.stop_recording()
-                print("\nExiting DictMog...")
+                print("\nExiting dictmog...")
                 return False
             if key == keyboard.Key.alt_r and not self.hotkey_down:
                 self.hotkey_down = True
@@ -351,10 +351,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         DictMog(config).run()
     except Exception as error:
-        print(f"DictMog could not start: {error}", file=sys.stderr)
+        print(f"dictmog could not start: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("\nDictMog stopped.")
+        print("\ndictmog stopped.")
     return 0
 
 

@@ -1,4 +1,4 @@
-"""DictMog desktop application.
+"""dictmog desktop application.
 
 The transcription engine remains in :mod:`dictmog`; this module is only the
 cross-platform desktop shell around its current actions.
@@ -34,7 +34,7 @@ try:
     )
 except ImportError as error:  # pragma: no cover - exercised on an uninstalled setup
     raise SystemExit(
-        "DictMog's desktop UI requires PySide6. Install the project requirements "
+        "dictmog's desktop UI requires PySide6. Install the project requirements "
         f"in .venv first ({error})."
     ) from error
 
@@ -112,7 +112,7 @@ class HistoryDialog(QDialog):
     def __init__(self, store: HistoryStore, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.store = store
-        self.setWindowTitle("DictMog history")
+        self.setWindowTitle("dictmog history")
         self.resize(680, 460)
         layout = QVBoxLayout(self)
         self.search_box = QLineEdit()
@@ -187,7 +187,7 @@ class DictMogWindow(QMainWindow):
         self.hotkey_listener: Any = None
         self.hotkey_thread: threading.Thread | None = None
         self.loading: ModelLoader | None = None
-        self.setWindowTitle("DictMog")
+        self.setWindowTitle("dictmog")
         self.setWindowIcon(QIcon(str(APP_DIR / "dictmog.svg")))
         self.setMinimumSize(650, 610)
         self.resize(780, 720)
@@ -223,7 +223,7 @@ class DictMogWindow(QMainWindow):
         layout.setContentsMargins(34, 28, 34, 28)
         layout.setSpacing(16)
 
-        title = QLabel("DictMog")
+        title = QLabel("dictmog")
         title.setObjectName("title")
         layout.addWidget(title)
         subtitle = QLabel("Private, local voice dictation")
@@ -366,7 +366,7 @@ class DictMogWindow(QMainWindow):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="DictMog desktop application")
+    parser = argparse.ArgumentParser(description="dictmog desktop application")
     parser.add_argument("--microphone", type=microphone_arg, default=microphone_arg("10"))
     parser.add_argument("--sample-rate", type=int, default=44100)
     parser.add_argument("--model", default=DEFAULT_MODEL)
@@ -394,7 +394,7 @@ def main(argv: list[str] | None = None) -> int:
         typing_interval=0.001,
     )
     app = QApplication(sys.argv)
-    app.setApplicationName("DictMog")
+    app.setApplicationName("dictmog")
     app.setDesktopFileName("dictmog")
     app.setWindowIcon(QIcon(str(APP_DIR / "dictmog.svg")))
     window = DictMogWindow(DictMog(config))

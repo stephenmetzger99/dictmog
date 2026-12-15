@@ -1,4 +1,4 @@
-"""Local SQLite storage for completed DictMog transcriptions."""
+"""Local SQLite storage for completed dictmog transcriptions."""
 
 from __future__ import annotations
 

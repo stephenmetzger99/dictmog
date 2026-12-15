@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=DictMog
+Name=dictmog
 Comment=Local voice dictation
 Exec=/home/smmky/dictmog/run.sh
 Icon=/home/smmky/dictmog/dictmog.svg

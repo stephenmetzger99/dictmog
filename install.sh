@@ -64,7 +64,7 @@ if [[ "$install_desktop" == 1 && "$(uname -s)" == "Linux" ]]; then
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "$applications_dir" >/dev/null 2>&1 || true
     fi
-    echo "Installed DictMog in the application menu."
+    echo "Installed dictmog in the application menu."
 fi
 
-echo "DictMog installation complete. Launch it with: $project_dir/run.sh"
+echo "dictmog installation complete. Launch it with: $project_dir/run.sh"
