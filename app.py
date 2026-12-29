@@ -591,6 +591,7 @@ class SettingsDialog(QDialog):
 class DictMogWindow(QMainWindow):
     engine_event = Signal(str, object)
     exit_requested = Signal()
+    recording_toggle_requested = Signal()
     cleanup_saved = Signal()
 
     def __init__(self, engine: DictMog) -> None:
@@ -613,6 +614,7 @@ class DictMogWindow(QMainWindow):
             """
             QMainWindow, QWidget { background: #171a21; color: #edf2f7; }
             QLabel#title { font-size: 30px; font-weight: 700; }
+            QLabel#deviceBadge { background: #202630; color: #9da8b8; border: 1px solid #35404c; border-radius: 9px; padding: 3px 9px; font-size: 11px; font-weight: 700; }
             QLabel#subtitle { color: #9da8b8; font-size: 14px; }
             QLabel#status { color: #66e3c4; font-size: 18px; font-weight: 600; }
             QLabel#hint { color: #7f8b9c; font-size: 13px; }
@@ -626,6 +628,7 @@ class DictMogWindow(QMainWindow):
         self._build_ui()
         self.engine.set_event_handler(self._engine_event)
         self.exit_requested.connect(self.close)
+        self.recording_toggle_requested.connect(self._toggle_recording)
         self.level_timer = QTimer(self)
         self.level_timer.timeout.connect(lambda: self.waveform.set_level(self.engine.audio_level))
         self.level_timer.start(45)
@@ -643,7 +646,16 @@ class DictMogWindow(QMainWindow):
 
         title = QLabel("dictmog")
         title.setObjectName("title")
-        layout.addWidget(title)
+        header = QHBoxLayout()
+        header.addWidget(title)
+        header.addStretch()
+        device = "GPU" if self.engine.config.device_type == "cuda" else "CPU"
+        badge = QLabel(device)
+        badge.setObjectName("deviceBadge")
+        badge.setToolTip(f"Transcription device: {device}")
+        badge.setAccessibleName(f"Transcription device: {device}")
+        header.addWidget(badge)
+        layout.addLayout(header)
         subtitle = QLabel("Private, local voice dictation")
         subtitle.setObjectName("subtitle")
         layout.addWidget(subtitle)
@@ -925,10 +937,7 @@ class DictMogWindow(QMainWindow):
                     return False
                 if key_matches_hotkey(key, self.engine.config.hotkey, keyboard) and not hotkey_down:
                     hotkey_down = True
-                    if self.engine.recording:
-                        self.engine.stop_recording()
-                    else:
-                        self.engine.start_recording()
+                    self.recording_toggle_requested.emit()
                 return None
 
             def on_release(key: Any) -> None:
