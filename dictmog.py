@@ -107,6 +107,11 @@ def transcript_text(segments: Any) -> str:
 
 def key_matches_hotkey(key: Any, hotkey: str, keyboard_module: Any) -> bool:
     """Match configured hotkey names without exposing pynput to settings."""
+    if hotkey == "alt_r" and os.name == "nt":
+        # Windows keyboard layouts may report the physical Right Alt as AltGr.
+        alt_gr = getattr(keyboard_module.Key, "alt_gr", None)
+        if alt_gr is not None and key == alt_gr:
+            return True
     key_map = {
         "alt_r": keyboard_module.Key.alt_r,
         "ctrl_r": keyboard_module.Key.ctrl_r,

@@ -55,6 +55,7 @@ if ($LockFile) {
 }
 Invoke-Checked $venvPython @('-m', 'pip', 'check')
 Invoke-Checked $venvPython @('-c', "import PySide6, faster_whisper, sounddevice, soundfile, pynput, ctranslate2; print('dictmog dependencies import successfully')")
+Invoke-Checked $venvPython @((Join-Path $projectDir 'verify_audio_decode.py'))
 if ($Gpu) {
     Invoke-Checked $venvPython @('-c', "import nvidia.cublas, nvidia.cudnn; print('NVIDIA Python libraries import successfully')")
 }

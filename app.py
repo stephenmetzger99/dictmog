@@ -935,9 +935,12 @@ class DictMogWindow(QMainWindow):
                 if key_matches_hotkey(key, self.engine.config.hotkey, keyboard):
                     hotkey_down = False
 
-            with keyboard.Listener(on_press=on_press, on_release=on_release) as listener:
-                self.hotkey_listener = listener
-                listener.join()
+            try:
+                with keyboard.Listener(on_press=on_press, on_release=on_release) as listener:
+                    self.hotkey_listener = listener
+                    listener.join()
+            except Exception as error:
+                self._engine_event("error", message=f"Global hotkey unavailable: {error}")
 
         self.hotkey_thread = threading.Thread(target=listen, name="dictmog-hotkeys", daemon=True)
         self.hotkey_thread.start()

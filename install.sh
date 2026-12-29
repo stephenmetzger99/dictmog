@@ -48,6 +48,7 @@ if [[ ! -x "$venv_python" ]]; then
 fi
 
 "$venv_python" -m pip install -r "$project_dir/requirements.txt"
+"$venv_python" "$project_dir/verify_audio_decode.py"
 
 if [[ "$install_desktop" == 1 && "$(uname -s)" == "Linux" ]]; then
     data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
