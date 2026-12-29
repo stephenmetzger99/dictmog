@@ -57,8 +57,17 @@ from dictmog import (
     key_matches_hotkey,
     microphone_arg,
 )
-from history import HistoryEntry, HistoryStore
+from history import CleanupEntry, HistoryEntry, HistoryStore
 from settings import UserSettings, load_settings, save_settings
+
+
+def default_data_dir() -> Path:
+    """Keep Windows work data outside the install directory."""
+    if sys.platform == "win32":
+        import os
+
+        return Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "dictmog"
+    return APP_DIR
 
 
 def fetch_local_models(host: str, port: int) -> list[str]:
@@ -80,6 +89,84 @@ def fetch_local_models(host: str, port: int) -> list[str]:
         raise ValueError("Server returned an invalid /v1/models response")
     model_ids = [str(model["id"]) for model in models if isinstance(model, dict) and model.get("id")]
     return model_ids
+
+
+def request_cleanup(
+    host: str,
+    port: int,
+    model: str,
+    text: str,
+    instructions: str,
+) -> str:
+    if not model:
+        raise ValueError("Select a local AI model first")
+    prompt = (
+        "Clean up the following dictated text. Preserve its meaning and do not "
+        "invent facts. Fix punctuation, grammar, filler words, and paragraphing.\n\n"
+        f"Additional instructions: {instructions.strip() or 'None'}\n\n"
+        f"Dictation:\n{text}"
+    )
+    body = json.dumps(
+        {
+            "model": model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You clean up dictated text faithfully. Return only the cleaned text; do not explain your reasoning.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.1,
+            "stream": False,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        f"http://{host.strip()}:{int(port)}/v1/chat/completions",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=300) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.URLError as error:
+        raise ConnectionError(f"Cleanup server request failed: {error.reason}") from error
+    choices = payload.get("choices", [])
+    if not choices or not isinstance(choices[0], dict):
+        raise ValueError("Cleanup server returned no choices")
+    choice = choices[0]
+    message = choice.get("message", {})
+    result: str | None = None
+    if isinstance(message, dict):
+        content = message.get("content")
+        if isinstance(content, str):
+            result = content
+        elif isinstance(content, list):
+            parts = [
+                block.get("text", "")
+                for block in content
+                if isinstance(block, dict) and isinstance(block.get("text"), str)
+            ]
+            result = "".join(parts)
+    if not result:
+        # Some OpenAI-compatible servers return completion text directly.
+        direct_text = choice.get("text")
+        if isinstance(direct_text, str):
+            result = direct_text
+    if not result or not result.strip():
+        keys = ", ".join(sorted(choice.keys()))
+        raise ValueError(f"Cleanup server returned no usable text (choice fields: {keys})")
+    if "</think>" in result:
+        result = result.rsplit("</think>", 1)[-1]
+    if "<think>" in result:
+        result = result.split("<think>", 1)[-1]
+        if "</think>" not in result:
+            raise ValueError("Cleanup server returned reasoning without a final answer")
+        result = result.rsplit("</think>", 1)[-1]
+    if not result.strip():
+        raise ValueError("Cleanup server returned reasoning but no final answer")
+    return result.strip()
 
 
 class Waveform(QWidget):
@@ -148,8 +235,83 @@ class ModelLoader(QThread):
             self.failed.emit(str(error))
 
 
+class CleanupWorker(QThread):
+    completed = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, host: str, port: int, model: str, text: str, instructions: str) -> None:
+        super().__init__()
+        self.host = host
+        self.port = port
+        self.model = model
+        self.text = text
+        self.instructions = instructions
+
+    def run(self) -> None:
+        try:
+            self.completed.emit(
+                request_cleanup(self.host, self.port, self.model, self.text, self.instructions)
+            )
+        except Exception as error:
+            self.failed.emit(str(error))
+
+
+class AIProbe(QThread):
+    result = Signal(bool, str)
+
+    def __init__(self, host: str, port: int, model: str) -> None:
+        super().__init__()
+        self.host = host
+        self.port = port
+        self.model = model
+
+    def run(self) -> None:
+        try:
+            models = fetch_local_models(self.host, self.port)
+            if not models:
+                self.result.emit(False, "Connected, but no model is available")
+            elif self.model and self.model not in models:
+                self.result.emit(False, "Selected model is not available")
+            else:
+                self.result.emit(bool(self.model), "Local AI ready")
+        except Exception as error:
+            self.result.emit(False, str(error))
+
+
+class CleanupDialog(QDialog):
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Clean up dictation")
+        self.resize(560, 360)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Original dictation"))
+        original = QPlainTextEdit(text)
+        original.setReadOnly(True)
+        original.setMaximumHeight(135)
+        layout.addWidget(original)
+        layout.addWidget(QLabel("Additional instructions (optional)"))
+        self.instructions = QPlainTextEdit()
+        self.instructions.setPlaceholderText(
+            "For example: keep the casual tone, or organize this as a short meeting note."
+        )
+        layout.addWidget(self.instructions)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+
 class HistoryDialog(QDialog):
-    def __init__(self, store: HistoryStore, parent: QWidget | None = None) -> None:
+    cleanup_requested = Signal(int, str)
+
+    def __init__(
+        self,
+        store: HistoryStore,
+        parent: QWidget | None = None,
+        allow_cleanup: bool = False,
+    ) -> None:
         super().__init__(parent)
         self.store = store
         self.setWindowTitle("dictmog history")
@@ -179,6 +341,10 @@ class HistoryDialog(QDialog):
         self.delete_all_button = QPushButton("Delete all history")
         self.delete_all_button.clicked.connect(self.delete_all)
         controls.addWidget(self.delete_all_button)
+        self.cleanup_button = QPushButton("Clean up selected")
+        self.cleanup_button.clicked.connect(self.request_cleanup)
+        self.cleanup_button.setVisible(allow_cleanup)
+        controls.addWidget(self.cleanup_button)
         close_button = QPushButton("Close")
         close_button.clicked.connect(self.close)
         controls.addWidget(close_button)
@@ -205,6 +371,22 @@ class HistoryDialog(QDialog):
         item = QListWidgetItem(f"{timestamp}  —  {preview}")
         item.setData(Qt.ItemDataRole.UserRole, entry.text)
         item.setData(Qt.ItemDataRole.UserRole + 1, entry.entry_id)
+        item.setData(Qt.ItemDataRole.UserRole + 2, entry.entry_id)
+        item.setData(Qt.ItemDataRole.UserRole + 3, entry.text)
+        self.entries.addItem(item)
+        for cleanup in self.store.cleanups_for(entry.entry_id):
+            self._add_cleanup(entry, cleanup)
+
+    def _add_cleanup(self, source: HistoryEntry, cleanup: CleanupEntry) -> None:
+        timestamp = cleanup.created_at.replace("T", " ").replace("+00:00", " UTC")
+        preview = " ".join(cleanup.text.split())
+        if len(preview) > 100:
+            preview = preview[:100].rstrip() + "…"
+        item = QListWidgetItem(f"  ↳ Cleaned {timestamp}  —  {preview}")
+        item.setData(Qt.ItemDataRole.UserRole, cleanup.text)
+        item.setData(Qt.ItemDataRole.UserRole + 1, None)
+        item.setData(Qt.ItemDataRole.UserRole + 2, source.entry_id)
+        item.setData(Qt.ItemDataRole.UserRole + 3, source.text)
         self.entries.addItem(item)
 
     def show_entry(self, item: QListWidgetItem) -> None:
@@ -242,6 +424,15 @@ class HistoryDialog(QDialog):
             self.detail.clear()
             self.detail.setVisible(False)
             self.refresh()
+
+    def request_cleanup(self) -> None:
+        item = self.entries.currentItem()
+        if item is None:
+            return
+        entry_id = item.data(Qt.ItemDataRole.UserRole + 2)
+        text = item.data(Qt.ItemDataRole.UserRole + 3)
+        if entry_id is not None and text:
+            self.cleanup_requested.emit(int(entry_id), str(text))
 
     def delete_all(self) -> None:
         answer = QMessageBox.question(
@@ -303,6 +494,10 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.hotkey)
 
         layout.addWidget(QLabel("Local AI server (OpenAI-compatible)"))
+        self.ai_enabled = QCheckBox("Enable local AI cleanup")
+        self.ai_enabled.setChecked(current.local_ai_enabled)
+        self.ai_enabled.toggled.connect(self._set_ai_controls_enabled)
+        layout.addWidget(self.ai_enabled)
         ai_connection_row = QHBoxLayout()
         self.ai_host = QLineEdit(current.local_ai_host)
         self.ai_host.setPlaceholderText("Host, e.g. 127.0.0.1")
@@ -322,13 +517,14 @@ class SettingsDialog(QDialog):
             self.ai_model.addItem(current.local_ai_model)
         self.ai_model.setCurrentText(current.local_ai_model)
         ai_model_row.addWidget(self.ai_model, 1)
-        refresh_models = QPushButton("Refresh models")
-        refresh_models.clicked.connect(self._refresh_models)
-        ai_model_row.addWidget(refresh_models)
+        self.refresh_models = QPushButton("Refresh models")
+        self.refresh_models.clicked.connect(self._refresh_models)
+        ai_model_row.addWidget(self.refresh_models)
         layout.addLayout(ai_model_row)
         self.ai_status = QLabel("Not connected")
         self.ai_status.setObjectName("hint")
         layout.addWidget(self.ai_status)
+        self._set_ai_controls_enabled(current.local_ai_enabled)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
@@ -365,7 +561,13 @@ class SettingsDialog(QDialog):
             local_ai_host=self.ai_host.text().strip(),
             local_ai_port=self.ai_port.value(),
             local_ai_model=self.ai_model.currentText().strip(),
+            local_ai_enabled=self.ai_enabled.isChecked(),
         )
+
+    def _set_ai_controls_enabled(self, enabled: bool) -> None:
+        for widget in (self.ai_host, self.ai_port, self.ai_model, self.refresh_models):
+            widget.setEnabled(enabled)
+        self.ai_status.setText("Not connected" if not enabled else self.ai_status.text())
 
     def _refresh_models(self) -> None:
         try:
@@ -388,6 +590,7 @@ class SettingsDialog(QDialog):
 class DictMogWindow(QMainWindow):
     engine_event = Signal(str, object)
     exit_requested = Signal()
+    cleanup_saved = Signal()
 
     def __init__(self, engine: DictMog) -> None:
         super().__init__()
@@ -397,6 +600,10 @@ class DictMogWindow(QMainWindow):
         self.hotkey_thread: threading.Thread | None = None
         self.loading: ModelLoader | None = None
         self.settings_dialog: SettingsDialog | None = None
+        self.ai_probe: AIProbe | None = None
+        self.cleanup_worker: CleanupWorker | None = None
+        self.ai_available = False
+        self.latest_entry_id: int | None = engine.last_entry_id
         self.setWindowTitle("dictmog")
         self.setWindowIcon(QIcon(str(APP_DIR / "dictmog.svg")))
         self.setMinimumSize(650, 610)
@@ -457,6 +664,10 @@ class DictMogWindow(QMainWindow):
         self.transcript.setPlaceholderText("Your latest transcription will appear here.")
         self.transcript.setMinimumHeight(105)
         layout.addWidget(self.transcript)
+        self.cleanup_button = QPushButton("Clean up latest dictation")
+        self.cleanup_button.setVisible(False)
+        self.cleanup_button.clicked.connect(self._clean_latest)
+        layout.addWidget(self.cleanup_button)
 
         controls = QHBoxLayout()
         self.record_button = QPushButton("Start recording")
@@ -493,6 +704,7 @@ class DictMogWindow(QMainWindow):
         self.settings_button.setEnabled(True)
         self.status.setText(f"Ready — press {self.hotkey_label()} or click Start recording")
         self._start_hotkeys()
+        self._probe_ai()
 
     def _model_failed(self, message: str) -> None:
         self._set_loading(False)
@@ -523,6 +735,8 @@ class DictMogWindow(QMainWindow):
             text = str(data.get("text", ""))
             if text:
                 self.transcript.setPlainText(text)
+                self.latest_entry_id = data.get("entry_id")
+                self._update_cleanup_visibility()
         elif event == "error":
             self.status.setText("Something went wrong")
             self.hint.setText(str(data.get("message", "Unknown error")))
@@ -540,9 +754,102 @@ class DictMogWindow(QMainWindow):
     def hotkey_label(self) -> str:
         return HOTKEY_OPTIONS.get(self.engine.config.hotkey, "Right Alt")
 
+    def _probe_ai(self) -> None:
+        if not self.engine.config.local_ai_enabled:
+            self.ai_available = False
+            self.cleanup_button.setVisible(False)
+            return
+        if self.ai_probe is not None and self.ai_probe.isRunning():
+            return
+        self.ai_available = False
+        self.cleanup_button.setVisible(False)
+        self.ai_probe = AIProbe(
+            self.engine.config.local_ai_host,
+            self.engine.config.local_ai_port,
+            self.engine.config.local_ai_model,
+        )
+        self.ai_probe.result.connect(self._ai_probe_result)
+        self.ai_probe.start()
+
+    def _ai_probe_result(self, available: bool, message: str) -> None:
+        if not self.engine.config.local_ai_enabled:
+            self.ai_available = False
+            self.cleanup_button.setVisible(False)
+            return
+        self.ai_available = available
+        self.cleanup_button.setVisible(available and bool(self.latest_entry_id))
+        if available:
+            self.hint.setText(f"{self.hotkey_label()} starts/stops dictation  •  Local AI ready")
+
+    def _update_cleanup_visibility(self) -> None:
+        self.cleanup_button.setVisible(self.ai_available and bool(self.latest_entry_id))
+
+    def _clean_latest(self) -> None:
+        if (
+            self.latest_entry_id is None
+            or not self.ai_available
+            or (self.cleanup_worker is not None and self.cleanup_worker.isRunning())
+        ):
+            return
+        self._start_cleanup(int(self.latest_entry_id), self.transcript.toPlainText())
+
+    def _start_cleanup(self, entry_id: int, text: str) -> None:
+        if self.cleanup_worker is not None and self.cleanup_worker.isRunning():
+            return
+        dialog = CleanupDialog(text, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        instructions = dialog.instructions.toPlainText().strip()
+        self.cleanup_button.setEnabled(False)
+        self.status.setText("Cleaning up locally…")
+        self.cleanup_worker = CleanupWorker(
+            self.engine.config.local_ai_host,
+            self.engine.config.local_ai_port,
+            self.engine.config.local_ai_model,
+            text,
+            instructions,
+        )
+        self.cleanup_worker.completed.connect(
+            lambda result: self._cleanup_completed(entry_id, result, instructions)
+        )
+        self.cleanup_worker.failed.connect(self._cleanup_failed)
+        self.cleanup_worker.finished.connect(self._cleanup_finished)
+        self.cleanup_worker.start()
+
+    def _cleanup_completed(self, entry_id: int, text: str, instructions: str) -> None:
+        self.engine.history.add_cleanup(
+            entry_id,
+            text,
+            instructions,
+            self.engine.config.local_ai_model,
+        )
+        self.cleanup_saved.emit()
+        self.status.setText("Cleanup saved as a separate revision")
+
+    def _cleanup_failed(self, message: str) -> None:
+        self.ai_available = False
+        self.cleanup_button.setVisible(False)
+        self.status.setText("Cleanup failed")
+        self.hint.setText(message)
+
+    def _cleanup_finished(self) -> None:
+        self.cleanup_button.setEnabled(self.ai_available)
+        self.cleanup_worker = None
+
     def _show_history(self) -> None:
-        dialog = HistoryDialog(self.engine.history, self)
+        dialog = HistoryDialog(self.engine.history, self, self.ai_available)
+        dialog.cleanup_requested.connect(self._history_cleanup_requested)
+        self.cleanup_saved.connect(dialog.refresh)
         dialog.exec()
+
+    def _history_cleanup_requested(self, entry_id: int, text: str) -> None:
+        if not self.ai_available:
+            self.status.setText("Connect a local AI model before requesting cleanup")
+            return
+        if self.cleanup_worker is not None and self.cleanup_worker.isRunning():
+            self.status.setText("A cleanup request is already in flight")
+            return
+        self._start_cleanup(entry_id, text)
 
     def _show_settings(self) -> None:
         if self.engine.recording or self.engine.processing:
@@ -587,6 +894,7 @@ class DictMogWindow(QMainWindow):
                 local_ai_host=updated.local_ai_host,
                 local_ai_port=updated.local_ai_port,
                 local_ai_model=updated.local_ai_model,
+                local_ai_enabled=updated.local_ai_enabled,
             )
             if updated.type_output and self.engine.keyboard is None:
                 from pynput.keyboard import Controller
@@ -598,6 +906,8 @@ class DictMogWindow(QMainWindow):
             save_settings(updated)
             self.hint.setText(f"{self.hotkey_label()} starts/stops dictation  •  Esc exits")
             self.status.setText("Settings saved")
+            self._probe_ai()
+            self._update_cleanup_visibility()
         except Exception as error:
             self.hint.setText(f"Could not save settings: {error}")
 
@@ -649,11 +959,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--microphone", type=microphone_arg, default=None)
     parser.add_argument("--sample-rate", type=int, default=44100)
     parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--device-type", choices=("cuda", "cpu"), default="cuda")
+    parser.add_argument("--device-type", choices=("cuda", "cpu"), default="cpu" if sys.platform == "win32" else "cuda")
     parser.add_argument("--compute-type", default="int8_float32")
     parser.add_argument("--language")
-    parser.add_argument("--output-dir", type=Path, default=APP_DIR / "recordings")
-    parser.add_argument("--history-db", type=Path, default=APP_DIR / "dictmog-history.sqlite3")
+    parser.add_argument("--output-dir", type=Path, default=default_data_dir() / "recordings")
+    parser.add_argument("--history-db", type=Path, default=default_data_dir() / "dictmog-history.sqlite3")
     parser.add_argument("--no-type", action="store_true")
     parser.add_argument("--hotkey", choices=tuple(HOTKEY_OPTIONS), default=None)
     return parser
@@ -662,8 +972,23 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     saved_settings = load_settings()
+    configured_microphone = args.microphone if args.microphone is not None else saved_settings.microphone
+    if args.microphone is None and isinstance(configured_microphone, str):
+        # Migrate old numeric host-API identities and persist the stable form.
+        try:
+            microphone_index = resolve_microphone(configured_microphone)
+            configured_microphone = (
+                device_identity(microphone_index)
+                if microphone_index is not None
+                else None
+            )
+        except ValueError:
+            configured_microphone = None
+        if saved_settings.microphone != configured_microphone:
+            saved_settings.microphone = configured_microphone
+            save_settings(saved_settings)
     config = Config(
-        microphone=args.microphone if args.microphone is not None else saved_settings.microphone,
+        microphone=configured_microphone,
         sample_rate=args.sample_rate,
         model_name=args.model,
         device_type=args.device_type,
@@ -677,6 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
         local_ai_host=saved_settings.local_ai_host,
         local_ai_port=saved_settings.local_ai_port,
         local_ai_model=saved_settings.local_ai_model,
+        local_ai_enabled=saved_settings.local_ai_enabled,
     )
     app = QApplication(sys.argv)
     app.setApplicationName("dictmog")

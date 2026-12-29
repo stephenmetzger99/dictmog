@@ -33,6 +33,7 @@ HOTKEY_OPTIONS = {
     "f9": "F9",
     "f10": "F10",
 }
+_dll_directory_handles: list[Any] = []
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class Config:
     local_ai_host: str = "127.0.0.1"
     local_ai_port: int = 8080
     local_ai_model: str = ""
+    local_ai_enabled: bool = False
 
 
 def microphone_arg(value: str) -> str | int:
@@ -62,9 +64,10 @@ def microphone_arg(value: str) -> str | int:
 
 
 def device_identity(index: int, device: dict[str, Any] | None = None) -> str:
-    """Return a stable-enough identity based on host API and device name."""
+    """Return an identity that does not depend on PortAudio's numeric indexes."""
     device = device or sd.query_devices(index)
-    return f"{device['hostapi']}::{device['name']}"
+    host_api = sd.query_hostapis()[device["hostapi"]]
+    return f"{host_api['name']}::{device['name']}"
 
 
 def resolve_microphone(requested: str | int | None) -> int | None:
@@ -73,12 +76,21 @@ def resolve_microphone(requested: str | int | None) -> int | None:
         return requested
 
     needle = requested.casefold()
+    # Older versions stored the numeric host-API index (for example
+    # ``0::Blue Microphones``). Keep those settings usable during migration.
+    legacy_device_name = requested.split("::", 1)[1] if "::" in requested else ""
     matches = []
     for index, device in enumerate(sd.query_devices()):
         if device["max_input_channels"] <= 0:
             continue
         identity = device_identity(index, device).casefold()
-        if needle == identity or needle == device["name"].casefold() or needle in device["name"].casefold():
+        device_name = device["name"].casefold()
+        if (
+            needle == identity
+            or needle == device_name
+            or needle in device_name
+            or legacy_device_name.casefold() == device_name
+        ):
             matches.append(index)
     if not matches:
         raise ValueError(f"No input device contains {requested!r}; use --list-devices")
@@ -113,10 +125,16 @@ def preload_cuda_libraries() -> None:
     except ImportError:
         return
 
-    library_dirs = [
-        Path(nvidia.cublas.__path__[0]) / "lib",
-        Path(nvidia.cudnn.__path__[0]) / "lib",
-    ]
+    library_dirs = []
+    for package in (nvidia.cublas, nvidia.cudnn):
+        root = Path(package.__path__[0])
+        library_dirs.append(root / ("bin" if os.name == "nt" else "lib"))
+    if os.name == "nt":
+        # The DLL search path is process-local; do not modify the user's PATH.
+        for directory in library_dirs:
+            if directory.is_dir():
+                _dll_directory_handles.append(os.add_dll_directory(str(directory)))
+        return
     current = os.environ.get("LD_LIBRARY_PATH", "")
     os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(
         [*(str(path) for path in library_dirs), current]
@@ -149,6 +167,7 @@ class DictMog:
         self.worker: threading.Thread | None = None
         self.audio_level = 0.0
         self.last_transcript = ""
+        self.last_entry_id: int | None = None
         self.last_language = ""
         self.last_error = ""
 
@@ -276,8 +295,9 @@ class DictMog:
 
             self.last_transcript = text
             self.last_language = info.language
-            self.history.add(text, info.language, duration_seconds)
-            self._notify("transcript", text=text, language=info.language)
+            entry = self.history.add(text, info.language, duration_seconds)
+            self.last_entry_id = entry.entry_id
+            self._notify("transcript", text=text, language=info.language, entry_id=entry.entry_id)
             print(f"\n{text}\nLanguage: {info.language}")
             if self.keyboard is not None:
                 self.type_text(text + " ")

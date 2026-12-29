@@ -1,0 +1,3 @@
+# Install alongside requirements-windows.txt for NVIDIA GPU inference.
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cudnn-cu12==9.29.0.40

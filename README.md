@@ -7,10 +7,10 @@ transcription engine remains in `dictmog.py`.
 
 ## Current support
 
-This version is for **Ubuntu/Linux with an NVIDIA CUDA-capable GPU**. The
-installer, CUDA dependencies, X11 integration, and global keyboard handling are
-currently Linux-focused. macOS, Windows, Wayland-only sessions, and
-non-NVIDIA CPU-only installations are not supported yet.
+The existing Ubuntu/Linux installation targets X11 and an NVIDIA CUDA-capable
+GPU. A separate Windows x64 installer supports CPU inference and optional
+NVIDIA CUDA inference. Windows support still needs a smoke test on a Windows
+machine. macOS and Wayland-only sessions are not supported yet.
 
 ## Run
 
@@ -50,10 +50,58 @@ host API and device name rather than volatile device index. Settings are stored
 per user and survive restarts; the default hotkey is Right Alt.
 
 Settings also accepts an OpenAI-compatible local AI server. For the current
-llama.cpp setup, use host `127.0.0.1`, port `8080`, then press **Refresh
-models** to populate the model selector from `/v1/models`.
+llama.cpp setup, first enable **local AI cleanup**, then use host `127.0.0.1`,
+port `8080`, and press **Refresh models** to populate the model selector from
+`/v1/models`. Local AI is disabled by default and is never contacted until it
+is explicitly enabled.
+
+Cleanup is optional and manual. When the selected local model is reachable, a
+**Clean up** action appears for the latest dictation and in History. Each
+cleanup is saved as a separate revision with its additional instructions; raw
+dictations are never overwritten, and only one cleanup request runs at a time.
 
 ## Setup
+
+### Windows (x64)
+
+Use an organization-approved 64-bit Python 3.12 installation. From PowerShell
+in the project directory, run `./install.ps1`. The installer creates `.venv`,
+installs the Windows dependency set, checks imports, and adds a per-user Start
+Menu shortcut. It needs no administrator rights. If your organization blocks
+PowerShell scripts, follow its approved script-signing or deployment process;
+the installer does not change execution policy.
+
+Use `./install.ps1 -Gpu` only on a machine with a compatible NVIDIA driver.
+This installs the pinned Windows CUDA libraries and configures the shortcut for
+CUDA inference. Without `-Gpu`, Windows uses CPU inference. `-NoDesktop` skips
+the Start Menu entry. For a company-provided wheel directory, use
+`./install.ps1 -Wheelhouse 'C:\path\to\approved-wheels'`; pip will then use
+only that directory. The wheelhouse must contain all direct and transitive
+dependencies. For a fully reproducible deployment, provide a complete
+hash-pinned requirements file with `-LockFile 'C:\path\to\windows.lock'`,
+ideally together with `-Wheelhouse`. Prepare separate CPU and GPU lock files
+for Python 3.12 x64 using your organization's approved package source. The
+included Windows requirements pin direct dependencies, but transitive packages
+are resolved at installation time unless a lock file is supplied.
+
+The virtual environment isolates Python packages. Python, the Microsoft Visual
+C++ runtime, a working microphone and audio driver, and (for GPU use) a
+compatible NVIDIA GPU and driver are system prerequisites. The default install
+needs access to PyPI or your organization's Python package index; an approved
+wheelhouse can be used instead. The speech model downloads from Hugging Face
+on first launch unless it is already cached, so allow that download or prefill
+the cache on machines without internet access. Windows settings are under
+`%APPDATA%`, while history and temporary recordings are under
+`%LOCALAPPDATA%\dictmog`.
+For diagnostics, run `.\.venv\Scripts\python.exe app.py` from PowerShell.
+
+### Ubuntu/Linux
+
+Have Python 3, a working microphone, an X11 desktop session, and an
+NVIDIA GPU with its driver available. The installer uses `sudo` to install
+Ubuntu packages unless `--no-system-deps` is set, and needs access to a Python
+package index. The speech model also needs a first-run download from Hugging
+Face unless it is already cached.
 
 For a new supported Ubuntu computer, run the included installer from the
 project directory:
@@ -67,23 +115,45 @@ the Python dependencies, and registers dictmog in the application menu. Use
 `./install.sh --no-system-deps` when the system libraries are already present,
 or `./install.sh --no-desktop` when application-menu integration is not wanted.
 
-On Ubuntu X11, install Qt’s XCB cursor library once. This is a system package,
-not a Python package:
-
-```bash
-sudo apt update
-sudo apt install libxcb-cursor0
-```
-
-Then install the Python runtime dependencies into the existing `.venv`:
-
-```bash
-.venv/bin/python -m pip install -r requirements.txt
-```
-
-The Faster-Whisper model is downloaded and cached locally on its first run.
-An NVIDIA driver and CUDA-capable GPU are required for the current build.
 The SQLite history database is created automatically on first launch.
+
+### Agentic installation prompt
+
+Copy the prompt below into a coding agent that has access to this project and
+the computer where you want to install dictmog:
+
+```text
+Install dictmog on this computer using the instructions in README.md. First,
+identify the operating system, CPU architecture, Python version, graphics
+hardware, available microphone, and any organization-approved package source.
+Check what is already installed before changing the system.
+
+On Windows x64, use an approved Python 3.12 x64 installation. Check for the
+Microsoft Visual C++ runtime and working audio drivers. Use install.ps1 to
+create the project .venv and install dependencies. Use -Gpu only if a compatible
+NVIDIA GPU and driver are present; otherwise use the default CPU mode. If an
+approved wheelhouse or complete hash-locked requirements file is available,
+pass it with -Wheelhouse or -LockFile. Use -NoDesktop if I do not want a Start
+Menu shortcut.
+
+On supported Ubuntu/Linux, check for Python 3, an X11 desktop session, a
+working microphone, and an NVIDIA GPU and driver. Use install.sh; it installs
+the required Ubuntu packages and Python dependencies into .venv. Use
+--no-system-deps only if those packages are already installed, and
+--no-desktop if I do not want an application launcher.
+
+The installers cannot provide Python itself on Windows, hardware drivers, the
+Windows Visual C++ runtime, or access to package and model downloads. Use the
+organization's approved methods for those prerequisites. Do not bypass
+company script or software policies. If a required prerequisite is unavailable,
+tell me exactly what is missing and stop at that step.
+
+After installing, run dependency checks, launch the app, and verify microphone
+capture, transcription, global hotkey, typing into another app, and (if
+selected) GPU inference. The speech model may need its first download from
+Hugging Face or a prefilled cache. Report what passed, what could not be tested,
+and any remaining setup I need to do.
+```
 
 ## Options
 

@@ -18,6 +18,16 @@ class HistoryEntry:
     duration_seconds: float | None
 
 
+@dataclass(frozen=True)
+class CleanupEntry:
+    cleanup_id: int
+    dictation_id: int
+    created_at: str
+    text: str
+    instructions: str
+    model: str
+
+
 class HistoryStore:
     def __init__(self, database_path: Path) -> None:
         self.database_path = database_path.expanduser().resolve()
@@ -46,6 +56,22 @@ class HistoryStore:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_dictations_created_at "
                 "ON dictations(created_at DESC)"
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cleanups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    dictation_id INTEGER NOT NULL REFERENCES dictations(id) ON DELETE CASCADE,
+                    created_at TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    instructions TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cleanups_dictation_id "
+                "ON cleanups(dictation_id, created_at DESC)"
             )
 
     def add(
@@ -95,11 +121,54 @@ class HistoryStore:
 
     def delete(self, entry_id: int) -> None:
         with self.lock, self._connect() as connection:
+            connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("DELETE FROM dictations WHERE id = ?", (entry_id,))
 
     def delete_all(self) -> None:
         with self.lock, self._connect() as connection:
+            connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("DELETE FROM dictations")
+
+    def add_cleanup(
+        self,
+        dictation_id: int,
+        text: str,
+        instructions: str,
+        model: str,
+    ) -> CleanupEntry:
+        created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self.lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO cleanups (dictation_id, created_at, text, instructions, model)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (dictation_id, created_at, text, instructions, model),
+            )
+            cleanup_id = int(cursor.lastrowid)
+        return CleanupEntry(cleanup_id, dictation_id, created_at, text, instructions, model)
+
+    def cleanups_for(self, dictation_id: int) -> list[CleanupEntry]:
+        with self.lock, self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT id, dictation_id, created_at, text, instructions, model
+                FROM cleanups WHERE dictation_id = ?
+                ORDER BY created_at DESC, id DESC
+                """,
+                (dictation_id,),
+            ).fetchall()
+        return [
+            CleanupEntry(
+                cleanup_id=int(row["id"]),
+                dictation_id=int(row["dictation_id"]),
+                created_at=str(row["created_at"]),
+                text=str(row["text"]),
+                instructions=str(row["instructions"]),
+                model=str(row["model"]),
+            )
+            for row in rows
+        ]
 
     @staticmethod
     def _entry(row: sqlite3.Row) -> HistoryEntry:

@@ -11,13 +11,14 @@ from typing import Any
 
 @dataclass
 class UserSettings:
-    microphone: str | int | None = 10
+    microphone: str | int | None = None if os.name == "nt" else 10
     language: str | None = None
     type_output: bool = True
     hotkey: str = "alt_r"
     local_ai_host: str = "127.0.0.1"
     local_ai_port: int = 8080
     local_ai_model: str = ""
+    local_ai_enabled: bool = False
 
 
 def settings_path() -> Path:
@@ -41,13 +42,14 @@ def load_settings() -> UserSettings:
     try:
         data: dict[str, Any] = json.loads(settings_path().read_text())
         return UserSettings(
-            microphone=data.get("microphone", 10),
+            microphone=data.get("microphone", None if os.name == "nt" else 10),
             language=data.get("language"),
             type_output=bool(data.get("type_output", True)),
             hotkey=str(data.get("hotkey", "alt_r")),
             local_ai_host=str(data.get("local_ai_host", "127.0.0.1")),
             local_ai_port=int(data.get("local_ai_port", 8080)),
             local_ai_model=str(data.get("local_ai_model", "")),
+            local_ai_enabled=bool(data.get("local_ai_enabled", False)),
         )
     except (OSError, ValueError, TypeError):
         return UserSettings()
