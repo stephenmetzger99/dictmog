@@ -135,10 +135,21 @@ def preload_cuda_libraries() -> None:
         root = Path(package.__path__[0])
         library_dirs.append(root / ("bin" if os.name == "nt" else "lib"))
     if os.name == "nt":
-        # The DLL search path is process-local; do not modify the user's PATH.
+        # CTranslate2 may use the standard Windows DLL search path rather than
+        # the directories registered with add_dll_directory.
+        current_path = os.environ.get("PATH", "")
+        existing_paths = current_path.split(os.pathsep) if current_path else []
+        known_paths = {os.path.normcase(os.path.normpath(path)) for path in existing_paths}
+        new_paths = []
         for directory in library_dirs:
             if directory.is_dir():
                 _dll_directory_handles.append(os.add_dll_directory(str(directory)))
+                normalized = os.path.normcase(os.path.normpath(str(directory)))
+                if normalized not in known_paths:
+                    new_paths.append(str(directory))
+                    known_paths.add(normalized)
+        if new_paths:
+            os.environ["PATH"] = os.pathsep.join([*new_paths, *existing_paths])
         return
     current = os.environ.get("LD_LIBRARY_PATH", "")
     os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(
@@ -185,10 +196,10 @@ class DictMog:
         self._notify = handler
 
     def load(self) -> None:
-        from faster_whisper import WhisperModel
-
         if self.config.device_type == "cuda":
             preload_cuda_libraries()
+
+        from faster_whisper import WhisperModel
 
         print("Loading dictmog...")
         print(f"Loading model: {self.config.model_name}")

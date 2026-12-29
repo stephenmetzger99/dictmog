@@ -56,6 +56,7 @@ from dictmog import (
     device_identity,
     key_matches_hotkey,
     microphone_arg,
+    resolve_microphone,
 )
 from history import CleanupEntry, HistoryEntry, HistoryStore
 from settings import UserSettings, load_settings, save_settings
