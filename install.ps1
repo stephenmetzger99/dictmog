@@ -33,11 +33,11 @@ if (-not (Test-Path $venvPython)) {
     if ($LASTEXITCODE -ne 0 -or -not $basePython) {
         throw 'Python 3.12 x64 is required. Install an organization-approved copy and rerun this installer.'
     }
-    Invoke-Checked $basePython @('-c', 'import sys,struct; assert sys.version_info[:2] == (3,12) and struct.calcsize("P") == 8, "Python 3.12 x64 required"')
+    Invoke-Checked $basePython @('-c', "import sys,struct; assert sys.version_info[:2] == (3,12) and struct.calcsize('P') == 8, 'Python 3.12 x64 required'")
     Invoke-Checked $basePython @('-m', 'venv', $venvDir)
 }
 
-Invoke-Checked $venvPython @('-c', 'import sys,struct; assert sys.version_info[:2] == (3,12) and struct.calcsize("P") == 8, "Recreate .venv with Python 3.12 x64"')
+Invoke-Checked $venvPython @('-c', "import sys,struct; assert sys.version_info[:2] == (3,12) and struct.calcsize('P') == 8, 'Recreate .venv with Python 3.12 x64'")
 $pipArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary=:all:')
 if ($Wheelhouse) {
     $resolvedWheelhouse = (Resolve-Path $Wheelhouse).Path
@@ -54,9 +54,9 @@ if ($LockFile) {
     }
 }
 Invoke-Checked $venvPython @('-m', 'pip', 'check')
-Invoke-Checked $venvPython @('-c', 'import PySide6, faster_whisper, sounddevice, soundfile, pynput, ctranslate2; print("dictmog dependencies import successfully")')
+Invoke-Checked $venvPython @('-c', "import PySide6, faster_whisper, sounddevice, soundfile, pynput, ctranslate2; print('dictmog dependencies import successfully')")
 if ($Gpu) {
-    Invoke-Checked $venvPython @('-c', 'import nvidia.cublas, nvidia.cudnn; print("NVIDIA Python libraries import successfully")')
+    Invoke-Checked $venvPython @('-c', "import nvidia.cublas, nvidia.cudnn; print('NVIDIA Python libraries import successfully')")
 }
 
 if (-not $NoDesktop) {
