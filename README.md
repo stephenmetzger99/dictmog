@@ -40,9 +40,13 @@ transcription appears in the window and is typed at the focused cursor. Press
 
 Completed transcriptions are stored locally in `dictmog-history.sqlite3`, a
 SQLite database inside the project directory. The **History** button opens a
-searchable list with a short preview. Clicking an entry expands its full text;
-double-clicking copies that text to the clipboard. Individual entries can be
-deleted, and **Delete all history** requires confirmation. No audio is retained.
+searchable list beside a transcript pane. Cleanup revisions are grouped under
+their dictation. Select an entry to read it, or double-click to copy its text.
+Select a dictation and choose **Edit** to open a larger, resizable editor. Remove
+any unwanted text and click **Save** before running AI cleanup, or **Cancel** to keep the saved text
+unchanged. Individual entries can be deleted in History. To permanently remove
+all dictations and their cleanup revisions, open **Settings → Delete all
+history** and confirm. No audio is retained.
 
 The **Settings** button currently controls the microphone, transcription
 language, cursor insertion, and start/stop hotkey. Microphones are saved by
@@ -56,9 +60,9 @@ port `8080`, and press **Refresh models** to populate the model selector from
 is explicitly enabled.
 
 Cleanup is optional and manual. When the selected local model is reachable, a
-**Clean up** action appears for the latest dictation and in History. Each
-cleanup is saved as a separate revision with its additional instructions; raw
-dictations are never overwritten, and only one cleanup request runs at a time.
+**Clean up** action appears for the latest dictation and in History. Cleanup uses
+the current saved dictation text and saves its result as a separate revision with
+its additional instructions. Only one cleanup request runs at a time.
 
 ## Setup
 

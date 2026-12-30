@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import argparse
 import math
+import sqlite3
 import sys
 import threading
 import json
 import urllib.error
 import urllib.request
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,7 @@ try:
         QDialog,
         QDialogButtonBox,
         QFrame,
+        QGroupBox,
         QHBoxLayout,
         QLabel,
         QMainWindow,
@@ -32,12 +35,13 @@ try:
         QComboBox,
         QCheckBox,
         QLineEdit,
-        QListWidget,
-        QListWidgetItem,
         QPlainTextEdit,
         QPushButton,
         QSpinBox,
+        QSplitter,
         QSizePolicy,
+        QTreeWidget,
+        QTreeWidgetItem,
         QVBoxLayout,
         QWidget,
     )
@@ -285,7 +289,7 @@ class CleanupDialog(QDialog):
         self.setWindowTitle("Clean up dictation")
         self.resize(560, 360)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Original dictation"))
+        layout.addWidget(QLabel("Dictation to clean up"))
         original = QPlainTextEdit(text)
         original.setReadOnly(True)
         original.setMaximumHeight(135)
@@ -304,8 +308,58 @@ class CleanupDialog(QDialog):
         layout.addWidget(buttons)
 
 
+class DictationEditor(QDialog):
+    def __init__(
+        self, store: HistoryStore, entry_id: int, text: str, parent: QWidget
+    ) -> None:
+        super().__init__(parent)
+        self.store = store
+        self.entry_id = entry_id
+        self.setWindowTitle("Edit dictation")
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
+        self.resize(920, 680)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Saved edits replace the dictation and are used for future AI cleanup."))
+        self.editor = QPlainTextEdit(text)
+        self.editor.setAccessibleName("Dictation text")
+        self.editor.setPlaceholderText("Enter dictation text to save.")
+        layout.addWidget(self.editor, 1)
+        self.error = QLabel()
+        self.error.setWordWrap(True)
+        self.error.hide()
+        layout.addWidget(self.error)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+        self.editor.textChanged.connect(self._update_save_button)
+        self._update_save_button()
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.editor.setFocus()
+
+    def _update_save_button(self) -> None:
+        self.save_button.setEnabled(bool(self.editor.toPlainText().strip()))
+
+    def accept(self) -> None:
+        text = self.editor.toPlainText()
+        if not text.strip():
+            return
+        try:
+            if self.store.update_text(self.entry_id, text):
+                super().accept()
+                return
+            message = "This dictation is no longer in history."
+        except sqlite3.Error as error:
+            message = f"Could not save dictation: {error}"
+        self.error.setText(message)
+        self.error.show()
+
+
 class HistoryDialog(QDialog):
     cleanup_requested = Signal(int, str)
+    dictation_edited = Signal(int, str)
 
     def __init__(
         self,
@@ -315,102 +369,281 @@ class HistoryDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.store = store
-        self.setWindowTitle("dictmog history")
-        self.resize(680, 460)
+        self.setWindowTitle("Dictation history")
+        self.setObjectName("historyWindow")
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
+        self.resize(1020, 660)
+        self.setStyleSheet(
+            """
+            QDialog#historyWindow { background: #171a21; }
+            QLabel#historyTitle { font-size: 26px; font-weight: 700; color: #edf2f7; }
+            QLabel#historyHeading { font-size: 17px; font-weight: 700; color: #edf2f7; }
+            QLabel[historyMuted="true"] { color: #9da8b8; }
+            QFrame[historyPane="true"] {
+                background: #10131a; border: 1px solid #2b3442; border-radius: 10px;
+            }
+            QFrame[historyPane="true"] QLabel { background: transparent; }
+            QLineEdit#historySearch {
+                background: #202630; color: #edf2f7; border: 1px solid #35404c;
+                border-radius: 6px; padding: 8px;
+            }
+            QLineEdit#historySearch:focus { border-color: #66e3c4; }
+            QTreeWidget#historyEntries, QPlainTextEdit#historyTranscript {
+                background: #10131a; color: #edf2f7; border: 0; padding: 0;
+                selection-background-color: #264d48; selection-color: #edf2f7;
+            }
+            QTreeWidget#historyEntries::item { padding: 6px 4px; }
+            QTreeWidget#historyEntries::item:hover:!selected { background: #202630; }
+            QPushButton[historyAction="true"] {
+                background: #202630; color: #edf2f7; border: 1px solid #35404c;
+                border-radius: 6px; padding: 7px 11px; font-weight: 600;
+            }
+            QPushButton[historyAction="true"]:hover { background: #2b3442; }
+            QPushButton[historyAction="true"]:focus { border-color: #66e3c4; }
+            QPushButton#historyEdit[historyAction="true"]:enabled {
+                background: #66e3c4; color: #10131a;
+            }
+            QPushButton#historyEdit[historyAction="true"]:hover:enabled { background: #8af0d6; }
+            QPushButton#historyDelete[historyAction="true"]:enabled { color: #ffaaa4; }
+            QPushButton[historyAction="true"]:disabled { color: #788494; background: #171a21; }
+            """
+        )
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(12)
+        title = QLabel("Dictation history")
+        title.setObjectName("historyTitle")
+        layout.addWidget(title)
+
+        workspace = QSplitter(Qt.Orientation.Horizontal)
+        workspace.setChildrenCollapsible(False)
+        workspace.setHandleWidth(12)
+        layout.addWidget(workspace, 1)
+
+        browser = QFrame()
+        browser.setProperty("historyPane", True)
+        browser.setMinimumWidth(235)
+        browser_layout = QVBoxLayout(browser)
+        browser_layout.setContentsMargins(14, 14, 14, 14)
+        workspace.addWidget(browser)
         self.search_box = QLineEdit()
-        self.search_box.setPlaceholderText("Search your dictation history…")
+        self.search_box.setObjectName("historySearch")
+        self.search_box.setAccessibleName("Search dictations")
+        self.search_box.setPlaceholderText("Search dictations…")
+        self.search_box.setClearButtonEnabled(True)
         self.search_box.textChanged.connect(self.refresh)
-        layout.addWidget(self.search_box)
-        self.entries = QListWidget()
-        self.entries.itemClicked.connect(self.show_entry)
+        browser_layout.addWidget(self.search_box)
+        self.results_label = QLabel()
+        self.results_label.setProperty("historyMuted", True)
+        browser_layout.addWidget(self.results_label)
+        self.entries = QTreeWidget()
+        self.entries.setObjectName("historyEntries")
+        self.entries.setAccessibleName("Dictations and cleanup revisions")
+        self.entries.setHeaderHidden(True)
+        self.entries.setIndentation(16)
+        self.entries.setExpandsOnDoubleClick(False)
+        self.entries.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.entries.header().setStretchLastSection(True)
+        self.entries.itemSelectionChanged.connect(self.show_entry)
         self.entries.itemDoubleClicked.connect(self.copy_entry)
-        layout.addWidget(self.entries)
+        browser_layout.addWidget(self.entries, 1)
+        self.empty_results = QLabel()
+        self.empty_results.setTextFormat(Qt.TextFormat.PlainText)
+        self.empty_results.setProperty("historyMuted", True)
+        self.empty_results.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_results.setWordWrap(True)
+        browser_layout.addWidget(self.empty_results, 1)
+
+        reader = QFrame()
+        reader.setProperty("historyPane", True)
+        reader_layout = QVBoxLayout(reader)
+        reader_layout.setContentsMargins(16, 14, 16, 14)
+        reader_layout.setSpacing(10)
+        workspace.addWidget(reader)
+        workspace.setStretchFactor(0, 1)
+        workspace.setStretchFactor(1, 2)
+        workspace.setSizes([320, 640])
+        self.entry_title = QLabel()
+        self.entry_title.setObjectName("historyHeading")
+        reader_layout.addWidget(self.entry_title)
+        self.entry_metadata = QLabel()
+        self.entry_metadata.setTextFormat(Qt.TextFormat.PlainText)
+        self.entry_metadata.setProperty("historyMuted", True)
+        self.entry_metadata.setWordWrap(True)
+        reader_layout.addWidget(self.entry_metadata)
         self.detail = QPlainTextEdit()
+        self.detail.setObjectName("historyTranscript")
+        self.detail.setAccessibleName("Selected transcript")
         self.detail.setReadOnly(True)
-        self.detail.setPlaceholderText("Select a dictation to view the full text.")
-        self.detail.setVisible(False)
-        self.detail.setMaximumHeight(150)
-        layout.addWidget(self.detail)
-        controls = QHBoxLayout()
-        self.copy_button = QPushButton("Copy selected")
+        reader_layout.addWidget(self.detail, 1)
+
+        selected_controls = QHBoxLayout()
+        self.copy_button = QPushButton("Copy")
         self.copy_button.clicked.connect(self.copy_selected)
-        controls.addWidget(self.copy_button)
-        self.delete_button = QPushButton("Delete selected")
-        self.delete_button.clicked.connect(self.delete_selected)
-        controls.addWidget(self.delete_button)
-        self.delete_all_button = QPushButton("Delete all history")
-        self.delete_all_button.clicked.connect(self.delete_all)
-        controls.addWidget(self.delete_all_button)
-        self.cleanup_button = QPushButton("Clean up selected")
+        self.edit_button = QPushButton("Edit")
+        self.edit_button.setObjectName("historyEdit")
+        self.edit_button.clicked.connect(self.edit_selected)
+        self.cleanup_button = QPushButton("Clean up")
         self.cleanup_button.clicked.connect(self.request_cleanup)
         self.cleanup_button.setVisible(allow_cleanup)
-        controls.addWidget(self.cleanup_button)
+        self.delete_button = QPushButton("Delete")
+        self.delete_button.setObjectName("historyDelete")
+        self.delete_button.clicked.connect(self.delete_selected)
+        for button in (self.edit_button, self.copy_button, self.cleanup_button, self.delete_button):
+            button.setProperty("historyAction", True)
+            button.setAutoDefault(False)
+        selected_controls.addWidget(self.edit_button)
+        selected_controls.addWidget(self.copy_button)
+        selected_controls.addWidget(self.cleanup_button)
+        selected_controls.addStretch()
+        selected_controls.addWidget(self.delete_button)
+        reader_layout.addLayout(selected_controls)
+
+        footer = QHBoxLayout()
+        self.history_hint = QLabel("Double-click a dictation or revision to copy it.")
+        self.history_hint.setProperty("historyMuted", True)
+        footer.addWidget(self.history_hint)
+        footer.addStretch()
         close_button = QPushButton("Close")
+        close_button.setProperty("historyAction", True)
+        close_button.setAutoDefault(False)
         close_button.clicked.connect(self.close)
-        controls.addWidget(close_button)
-        layout.addLayout(controls)
+        footer.addWidget(close_button)
+        layout.addLayout(footer)
         self.refresh()
+        self.search_box.setFocus()
+
+    def _selected_entry(self) -> QTreeWidgetItem | None:
+        return next(iter(self.entries.selectedItems()), None)
 
     def refresh(self) -> None:
+        selected = self._selected_entry()
+        role = Qt.ItemDataRole.UserRole
+        selection = (selected.data(0, role + 2), selected.data(0, role + 4)) if selected else None
+        expanded = {
+            item.data(0, role + 2): item.isExpanded()
+            for index in range(self.entries.topLevelItemCount())
+            if (item := self.entries.topLevelItem(index)).childCount()
+        }
         self.entries.clear()
         try:
             results = self.store.search(self.search_box.text())
+            revisions = {entry.entry_id: self.store.cleanups_for(entry.entry_id) for entry in results}
         except Exception as error:
-            item = QListWidgetItem(f"Could not read history: {error}")
-            item.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.entries.addItem(item)
-            return
+            results = []
+            message = f"Could not read history: {error}"
+        else:
+            message = (
+                "No dictations match your search." if self.search_box.text().strip()
+                else "Your saved dictations will appear here."
+            )
+        restored = None
         for entry in results:
-            self._add_entry(entry)
+            item = self._add_entry(entry)
+            for cleanup in revisions[entry.entry_id]:
+                child = self._add_cleanup(item, entry, cleanup)
+                if selection == (entry.entry_id, cleanup.cleanup_id):
+                    restored = child
+            item.setExpanded(expanded.get(entry.entry_id, True))
+            if selection == (entry.entry_id, None):
+                restored = item
+        self.entries.setVisible(bool(results))
+        if restored is not None:
+            self.entries.setCurrentItem(restored)
+            self.entries.scrollToItem(restored)
+        self.empty_results.setText(message)
+        self.empty_results.setVisible(not results)
+        count = len(results)
+        self.results_label.setText(f"{count} {'dictation' if count == 1 else 'dictations'} shown")
+        self.show_entry()
 
-    def _add_entry(self, entry: HistoryEntry) -> None:
-        timestamp = entry.created_at.replace("T", " ").replace("+00:00", " UTC")
+    @staticmethod
+    def _history_timestamp(created_at: str) -> str:
+        try:
+            return datetime.fromisoformat(created_at).astimezone().strftime("%b %d, %Y · %H:%M")
+        except ValueError:
+            return created_at
+
+    def _add_entry(self, entry: HistoryEntry) -> QTreeWidgetItem:
+        timestamp = self._history_timestamp(entry.created_at)
         preview = " ".join(entry.text.split())
         if len(preview) > 100:
             preview = preview[:100].rstrip() + "…"
-        item = QListWidgetItem(f"{timestamp}  —  {preview}")
-        item.setData(Qt.ItemDataRole.UserRole, entry.text)
-        item.setData(Qt.ItemDataRole.UserRole + 1, entry.entry_id)
-        item.setData(Qt.ItemDataRole.UserRole + 2, entry.entry_id)
-        item.setData(Qt.ItemDataRole.UserRole + 3, entry.text)
-        self.entries.addItem(item)
-        for cleanup in self.store.cleanups_for(entry.entry_id):
-            self._add_cleanup(entry, cleanup)
+        item = QTreeWidgetItem(self.entries, [f"{preview}\n{timestamp}"])
+        role = Qt.ItemDataRole.UserRole
+        item.setData(0, role, entry.text)
+        item.setData(0, role + 1, entry.entry_id)
+        item.setData(0, role + 2, entry.entry_id)
+        item.setData(0, role + 3, entry.text)
+        item.setData(0, role + 5, timestamp)
+        return item
 
-    def _add_cleanup(self, source: HistoryEntry, cleanup: CleanupEntry) -> None:
-        timestamp = cleanup.created_at.replace("T", " ").replace("+00:00", " UTC")
+    def _add_cleanup(
+        self, parent: QTreeWidgetItem, source: HistoryEntry, cleanup: CleanupEntry
+    ) -> QTreeWidgetItem:
+        timestamp = self._history_timestamp(cleanup.created_at)
         preview = " ".join(cleanup.text.split())
         if len(preview) > 100:
             preview = preview[:100].rstrip() + "…"
-        item = QListWidgetItem(f"  ↳ Cleaned {timestamp}  —  {preview}")
-        item.setData(Qt.ItemDataRole.UserRole, cleanup.text)
-        item.setData(Qt.ItemDataRole.UserRole + 1, None)
-        item.setData(Qt.ItemDataRole.UserRole + 2, source.entry_id)
-        item.setData(Qt.ItemDataRole.UserRole + 3, source.text)
-        self.entries.addItem(item)
+        item = QTreeWidgetItem(parent, [f"AI cleanup · {preview}\n{timestamp}"])
+        role = Qt.ItemDataRole.UserRole
+        item.setData(0, role, cleanup.text)
+        item.setData(0, role + 2, source.entry_id)
+        item.setData(0, role + 3, source.text)
+        item.setData(0, role + 4, cleanup.cleanup_id)
+        item.setData(0, role + 5, f"{timestamp} · {cleanup.model}")
+        return item
 
-    def show_entry(self, item: QListWidgetItem) -> None:
-        text = item.data(Qt.ItemDataRole.UserRole)
-        if text:
-            self.detail.setPlainText(str(text))
-            self.detail.setVisible(True)
+    def show_entry(self) -> None:
+        item = self._selected_entry()
+        role = Qt.ItemDataRole.UserRole
+        text = item.data(0, role) if item else None
+        entry_id = item.data(0, role + 1) if item else None
+        source_id = item.data(0, role + 2) if item else None
+        source_text = item.data(0, role + 3) if item else None
+        title = "Dictation" if entry_id is not None else "AI cleanup"
+        self.entry_title.setText(title if item else "No dictation selected")
+        self.entry_metadata.setText(
+            item.data(0, role + 5) if item else "Choose a dictation or cleanup revision to read it here."
+        )
+        if self.detail.toPlainText() != (text or ""):
+            self.detail.setPlainText(text or "")
+        self.history_hint.setText("Double-click a dictation or revision to copy it.")
+        self.copy_button.setEnabled(bool(text))
+        self.edit_button.setEnabled(entry_id is not None)
+        self.delete_button.setEnabled(entry_id is not None)
+        self.cleanup_button.setEnabled(source_id is not None and bool(source_text))
 
-    def copy_entry(self, item: QListWidgetItem) -> None:
-        text = item.data(Qt.ItemDataRole.UserRole)
+    def edit_selected(self) -> None:
+        item = self._selected_entry()
+        if item is None:
+            return
+        entry_id = item.data(0, Qt.ItemDataRole.UserRole + 1)
+        if entry_id is None:
+            return
+        text = item.data(0, Qt.ItemDataRole.UserRole)
+        editor = DictationEditor(self.store, entry_id, text, self)
+        if editor.exec() == QDialog.DialogCode.Accepted:
+            self.dictation_edited.emit(entry_id, editor.editor.toPlainText())
+            self.refresh()
+        editor.deleteLater()
+
+    def copy_entry(self, item: QTreeWidgetItem) -> None:
+        text = item.data(0, Qt.ItemDataRole.UserRole)
         if text:
             QApplication.clipboard().setText(str(text))
+            self.history_hint.setText("Copied to clipboard.")
 
     def copy_selected(self) -> None:
-        item = self.entries.currentItem()
+        item = self._selected_entry()
         if item is not None:
             self.copy_entry(item)
 
     def delete_selected(self) -> None:
-        item = self.entries.currentItem()
+        item = self._selected_entry()
         if item is None:
             return
-        entry_id = item.data(Qt.ItemDataRole.UserRole + 1)
+        entry_id = item.data(0, Qt.ItemDataRole.UserRole + 1)
         if entry_id is None:
             return
         answer = QMessageBox.question(
@@ -422,35 +655,21 @@ class HistoryDialog(QDialog):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.store.delete(int(entry_id))
-            self.detail.clear()
-            self.detail.setVisible(False)
             self.refresh()
 
     def request_cleanup(self) -> None:
-        item = self.entries.currentItem()
+        item = self._selected_entry()
         if item is None:
             return
-        entry_id = item.data(Qt.ItemDataRole.UserRole + 2)
-        text = item.data(Qt.ItemDataRole.UserRole + 3)
+        entry_id = item.data(0, Qt.ItemDataRole.UserRole + 2)
+        text = item.data(0, Qt.ItemDataRole.UserRole + 3)
         if entry_id is not None and text:
             self.cleanup_requested.emit(int(entry_id), str(text))
 
-    def delete_all(self) -> None:
-        answer = QMessageBox.question(
-            self,
-            "Delete all history?",
-            "This permanently deletes every saved dictation. Continue?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer == QMessageBox.StandardButton.Yes:
-            self.store.delete_all()
-            self.detail.clear()
-            self.detail.setVisible(False)
-            self.refresh()
-
 
 class SettingsDialog(QDialog):
+    delete_history_requested = Signal()
+
     def __init__(self, current: UserSettings, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("dictmog settings")
@@ -526,6 +745,16 @@ class SettingsDialog(QDialog):
         self.ai_status.setObjectName("hint")
         layout.addWidget(self.ai_status)
         self._set_ai_controls_enabled(current.local_ai_enabled)
+
+        history_actions = QGroupBox("Dictation history")
+        history_layout = QHBoxLayout(history_actions)
+        delete_history = QPushButton("Delete all history")
+        delete_history.setAutoDefault(False)
+        delete_history.clicked.connect(self.delete_history_requested)
+        history_layout.addWidget(delete_history)
+        history_layout.addStretch()
+        layout.addWidget(history_actions)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
@@ -830,12 +1059,15 @@ class DictMogWindow(QMainWindow):
         self.cleanup_worker.start()
 
     def _cleanup_completed(self, entry_id: int, text: str, instructions: str) -> None:
-        self.engine.history.add_cleanup(
+        revision = self.engine.history.add_cleanup(
             entry_id,
             text,
             instructions,
             self.engine.config.local_ai_model,
         )
+        if revision is None:
+            self.status.setText("Cleanup not saved: the dictation was deleted")
+            return
         self.cleanup_saved.emit()
         self.status.setText("Cleanup saved as a separate revision")
 
@@ -852,8 +1084,13 @@ class DictMogWindow(QMainWindow):
     def _show_history(self) -> None:
         dialog = HistoryDialog(self.engine.history, self, self.ai_available)
         dialog.cleanup_requested.connect(self._history_cleanup_requested)
+        dialog.dictation_edited.connect(self._history_dictation_edited)
         self.cleanup_saved.connect(dialog.refresh)
         dialog.exec()
+
+    def _history_dictation_edited(self, entry_id: int, text: str) -> None:
+        if entry_id == self.latest_entry_id:
+            self.transcript.setPlainText(text)
 
     def _history_cleanup_requested(self, entry_id: int, text: str) -> None:
         if not self.ai_available:
@@ -876,6 +1113,7 @@ class DictMogWindow(QMainWindow):
         try:
             self.settings_dialog = SettingsDialog(self.user_settings, self)
             self.settings_dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+            self.settings_dialog.delete_history_requested.connect(self._delete_all_history)
             self.settings_dialog.accepted.connect(self._apply_settings)
             self.settings_dialog.finished.connect(self._settings_dialog_closed)
             self.settings_dialog.show()
@@ -888,6 +1126,27 @@ class DictMogWindow(QMainWindow):
 
     def _settings_dialog_closed(self) -> None:
         self.settings_dialog = None
+
+    def _delete_all_history(self) -> None:
+        parent = self.settings_dialog
+        answer = QMessageBox.question(
+            parent,
+            "Delete all history?",
+            "This permanently deletes all saved dictations and their AI cleanup revisions. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.engine.history.delete_all()
+        except sqlite3.Error as error:
+            QMessageBox.warning(parent, "Could not delete history", str(error))
+            return
+        self.latest_entry_id = None
+        self.transcript.clear()
+        self._update_cleanup_visibility()
+        QMessageBox.information(parent, "History deleted", "All dictation history was deleted.")
 
     def _apply_settings(self) -> None:
         if self.settings_dialog is None:

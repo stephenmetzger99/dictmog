@@ -119,6 +119,13 @@ class HistoryStore:
             ).fetchall()
         return [self._entry(row) for row in rows]
 
+    def update_text(self, entry_id: int, text: str) -> bool:
+        with self.lock, self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE dictations SET text = ? WHERE id = ?", (text, entry_id)
+            )
+            return cursor.rowcount == 1
+
     def delete(self, entry_id: int) -> None:
         with self.lock, self._connect() as connection:
             connection.execute("PRAGMA foreign_keys = ON")
@@ -135,16 +142,18 @@ class HistoryStore:
         text: str,
         instructions: str,
         model: str,
-    ) -> CleanupEntry:
+    ) -> CleanupEntry | None:
         created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self.lock, self._connect() as connection:
             cursor = connection.execute(
                 """
                 INSERT INTO cleanups (dictation_id, created_at, text, instructions, model)
-                VALUES (?, ?, ?, ?, ?)
+                SELECT id, ?, ?, ?, ? FROM dictations WHERE id = ?
                 """,
-                (dictation_id, created_at, text, instructions, model),
+                (created_at, text, instructions, model, dictation_id),
             )
+            if cursor.rowcount == 0:
+                return None
             cleanup_id = int(cursor.lastrowid)
         return CleanupEntry(cleanup_id, dictation_id, created_at, text, instructions, model)
 
