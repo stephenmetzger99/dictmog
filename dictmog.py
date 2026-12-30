@@ -286,16 +286,39 @@ class DictMog:
 
         print(f"Captured {len(audio) / self.config.sample_rate:.2f} seconds")
         print(f"Saved: {recording_path}")
+        self._start_transcription(
+            recording_path,
+            from_microphone=True,
+            duration_seconds=len(audio) / self.config.sample_rate,
+        )
+
+    def import_voice_memo(self, audio_file: Path) -> None:
+        if audio_file.suffix.casefold() != ".m4a":
+            raise ValueError("Choose an iPhone Voice Memo (.m4a).")
+        with self.state_lock:
+            if self.model is None:
+                raise RuntimeError("The transcription model is not ready.")
+            if self.recording or self.processing:
+                raise RuntimeError("Wait for the current recording or transcription to finish.")
+            self.processing = True
+        self._start_transcription(audio_file, from_microphone=False)
+
+    def _start_transcription(
+        self, audio_file: Path, *, from_microphone: bool, duration_seconds: float | None = None
+    ) -> None:
         print("Transcribing...")
         self.worker = threading.Thread(
             target=self.transcribe,
-            args=(recording_path, len(audio) / self.config.sample_rate),
+            args=(audio_file,),
+            kwargs={"from_microphone": from_microphone, "duration_seconds": duration_seconds},
             name="dictmog-transcription",
         )
-        self._notify("processing", path=str(recording_path))
+        self._notify("processing", path=str(audio_file))
         self.worker.start()
 
-    def transcribe(self, audio_file: Path, duration_seconds: float) -> None:
+    def transcribe(
+        self, audio_file: Path, *, from_microphone: bool, duration_seconds: float | None = None
+    ) -> None:
         try:
             options: dict[str, Any] = {"beam_size": 5, "vad_filter": True}
             if self.config.language:
@@ -305,17 +328,18 @@ class DictMog:
 
             if not text:
                 self.last_transcript = ""
-                self._notify("transcript", text="", language=info.language)
+                self._notify("transcript", text="", language=info.language, imported=not from_microphone)
                 print("No speech detected.")
                 return
 
             self.last_transcript = text
             self.last_language = info.language
-            entry = self.history.add(text, info.language, duration_seconds)
+            duration = info.duration if duration_seconds is None else duration_seconds
+            entry = self.history.add(text, info.language, duration)
             self.last_entry_id = entry.entry_id
             self._notify("transcript", text=text, language=info.language, entry_id=entry.entry_id)
             print(f"\n{text}\nLanguage: {info.language}")
-            if self.keyboard is not None:
+            if from_microphone and self.keyboard is not None:
                 self.type_text(text + " ")
                 print("Typed at cursor.")
         except Exception as error:
@@ -323,10 +347,11 @@ class DictMog:
             self._notify("error", message=self.last_error)
             print(f"Transcription error: {error}", file=sys.stderr)
         finally:
-            try:
-                audio_file.unlink(missing_ok=True)
-            except OSError as error:
-                print(f"Could not delete recording {audio_file}: {error}", file=sys.stderr)
+            if from_microphone:
+                try:
+                    audio_file.unlink(missing_ok=True)
+                except OSError as error:
+                    print(f"Could not delete recording {audio_file}: {error}", file=sys.stderr)
             with self.state_lock:
                 self.processing = False
             self._notify("ready")

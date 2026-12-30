@@ -5,6 +5,15 @@ microphone, transcribes locally with Faster-Whisper, and types the result into
 the currently focused application. The desktop shell is Python/PySide6; the
 transcription engine remains in `dictmog.py`.
 
+## Features
+
+- **Live dictation:** Use a global hotkey or the on-screen controls to record
+  and optionally type the transcription at the focused cursor.
+- **Voice Memo import:** Click **Upload file** to transcribe an iPhone Voice
+  Memo (`.m4a`) locally without modifying the original.
+- **Local history:** Search, copy, and edit saved transcriptions.
+- **Optional AI cleanup:** Revise transcripts using a local AI server.
+
 ## Current support
 
 The existing Ubuntu/Linux installation targets X11 and an NVIDIA CUDA-capable
@@ -36,7 +45,13 @@ desktop entry uses the project’s current absolute path, so update `Exec` and
 The window shows a large animated waveform while recording. Click **Start
 recording** or press the configured hotkey, speak, and press it again. The
 transcription appears in the window and is typed at the focused cursor. Press
-**Esc** to exit. Audio files are deleted after each transcription attempt.
+**Esc** to exit. Temporary microphone recordings are deleted after each
+transcription attempt.
+
+To transcribe an iPhone Voice Memo, transfer its `.m4a` file to your computer
+and click **Upload file** on the main screen. Dictmog transcribes the file
+locally and saves the text in History without typing it at the cursor. The
+original file is not changed or deleted. Only `.m4a` files are accepted.
 
 Completed transcriptions are stored locally in `dictmog-history.sqlite3`, a
 SQLite database inside the project directory. The **History** button opens a
@@ -46,7 +61,7 @@ Select a dictation and choose **Edit** to open a larger, resizable editor. Remov
 any unwanted text and click **Save** before running AI cleanup, or **Cancel** to keep the saved text
 unchanged. Individual entries can be deleted in History. To permanently remove
 all dictations and their cleanup revisions, open **Settings → Delete all
-history** and confirm. No audio is retained.
+history** and confirm. Dictmog does not keep a copy of the audio.
 
 The **Settings** button currently controls the microphone, transcription
 language, cursor insertion, and start/stop hotkey. Microphones are saved by

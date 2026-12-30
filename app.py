@@ -26,6 +26,7 @@ try:
         QApplication,
         QDialog,
         QDialogButtonBox,
+        QFileDialog,
         QFrame,
         QGroupBox,
         QHBoxLayout,
@@ -827,6 +828,7 @@ class DictMogWindow(QMainWindow):
         super().__init__()
         self.engine = engine
         self.user_settings = load_settings()
+        self.file_picker_open = threading.Event()
         self.hotkey_listener: Any = None
         self.hotkey_thread: threading.Thread | None = None
         self.loading: ModelLoader | None = None
@@ -916,6 +918,11 @@ class DictMogWindow(QMainWindow):
         self.record_button.setMinimumHeight(46)
         self.record_button.clicked.connect(self._toggle_recording)
         controls.addWidget(self.record_button)
+        self.upload_button = QPushButton("Upload file")
+        self.upload_button.setToolTip("Transcribe an iPhone Voice Memo (.m4a) locally")
+        self.upload_button.setMinimumHeight(46)
+        self.upload_button.clicked.connect(self._upload_file)
+        controls.addWidget(self.upload_button)
         self.history_button = QPushButton("History")
         self.history_button.setEnabled(False)
         self.history_button.setMinimumHeight(46)
@@ -937,6 +944,7 @@ class DictMogWindow(QMainWindow):
     def _set_loading(self, loading: bool) -> None:
         self.record_button.setEnabled(not loading)
         self.record_button.setText("Loading…" if loading else "Start recording")
+        self.upload_button.setEnabled(not loading)
 
     def _model_ready(self, engine: DictMog) -> None:
         del engine
@@ -956,6 +964,7 @@ class DictMogWindow(QMainWindow):
         self.status.setText("Could not load model")
         self.hint.setText(message)
         self.record_button.setEnabled(False)
+        self.upload_button.setEnabled(False)
 
     def _engine_event(self, event: str, **payload: Any) -> None:
         self.engine_event.emit(event, payload)
@@ -969,16 +978,20 @@ class DictMogWindow(QMainWindow):
                 f"Recording… press {self.hotkey_label()} to stop" if active else "Ready"
             )
             self.record_button.setText("Stop recording" if active else "Start recording")
+            self.upload_button.setEnabled(not active)
         elif event == "processing":
             self.waveform.set_active(False)
             self.status.setText("Transcribing locally…")
             self.record_button.setEnabled(False)
+            self.upload_button.setEnabled(False)
         elif event == "transcript":
             text = str(data.get("text", ""))
             if text:
                 self.transcript.setPlainText(text)
                 self.latest_entry_id = data.get("entry_id")
                 self._update_cleanup_visibility()
+            elif data.get("imported"):
+                self.hint.setText("No speech detected.")
         elif event == "error":
             self.status.setText("Something went wrong")
             self.hint.setText(str(data.get("message", "Unknown error")))
@@ -986,12 +999,31 @@ class DictMogWindow(QMainWindow):
             self.status.setText(f"Ready — press {self.hotkey_label()} or click Start recording")
             self.record_button.setEnabled(True)
             self.record_button.setText("Start recording")
+            self.upload_button.setEnabled(not self.engine.recording and not self.engine.processing)
 
     def _toggle_recording(self) -> None:
+        if self.file_picker_open.is_set():
+            return
         if self.engine.recording:
             self.engine.stop_recording()
         else:
             self.engine.start_recording()
+
+    def _upload_file(self) -> None:
+        self.file_picker_open.set()
+        try:
+            filename, _ = QFileDialog.getOpenFileName(
+                self, "Upload an iPhone Voice Memo", "", "iPhone Voice Memos (*.m4a *.M4A)"
+            )
+        finally:
+            self.file_picker_open.clear()
+        if not filename:
+            return
+        self.hint.setText(f"{self.hotkey_label()} starts/stops dictation  •  Esc exits")
+        try:
+            self.engine.import_voice_memo(Path(filename))
+        except (ValueError, RuntimeError) as error:
+            self.hint.setText(str(error))
 
     def hotkey_label(self) -> str:
         return HOTKEY_OPTIONS.get(self.engine.config.hotkey, "Right Alt")
@@ -1191,6 +1223,8 @@ class DictMogWindow(QMainWindow):
 
             def on_press(key: Any) -> bool | None:
                 nonlocal hotkey_down
+                if self.file_picker_open.is_set():
+                    return None
                 if key == keyboard.Key.esc:
                     self.exit_requested.emit()
                     return False
