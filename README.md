@@ -1,9 +1,13 @@
 # dictmog
 
-dictmog is a local desktop push-to-dictate application. It records from your
-microphone, transcribes locally with Faster-Whisper, and types the result into
-the currently focused application. The desktop shell is Python/PySide6; the
-transcription engine remains in `dictmog.py`.
+Dictmog is a free, open-source desktop dictation app built with privacy in
+mind. It transcribes speech on your computer and can type the result directly
+into the app you’re using. Your transcript history is stored locally, and
+Dictmog collects no telemetry or personal data about you.
+
+There’s no account to create and no subscription to pay for. Install Dictmog,
+download the speech model once, and you’re ready to run your entire dictation
+workflow offline.
 
 ## Features
 
