@@ -22,8 +22,7 @@ workflow offline.
 
 The existing Ubuntu/Linux installation targets X11 and an NVIDIA CUDA-capable
 GPU. A separate Windows x64 installer supports CPU inference and optional
-NVIDIA CUDA inference. Windows support still needs a smoke test on a Windows
-machine. macOS and Wayland-only sessions are not supported yet.
+NVIDIA CUDA inference. macOS and Wayland-only sessions are not supported yet.
 
 ## Run
 
