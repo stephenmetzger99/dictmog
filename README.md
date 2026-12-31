@@ -20,9 +20,10 @@ workflow offline.
 
 ## Current support
 
-The existing Ubuntu/Linux installation targets X11 and an NVIDIA CUDA-capable
-GPU. A separate Windows x64 installer supports CPU inference and optional
-NVIDIA CUDA inference. macOS and Wayland-only sessions are not supported yet.
+- **macOS 15 or later, Apple silicon (M-series):** GPU transcription via Apple
+  MLX (Metal), with an optional CPU backend. Intel Macs are not supported.
+- **Ubuntu/Linux:** X11 with NVIDIA CUDA. Wayland-only sessions are not supported.
+- **Windows x64:** CPU transcription or optional NVIDIA CUDA.
 
 ## Run
 
@@ -47,7 +48,8 @@ desktop entry uses the project’s current absolute path, so update `Exec` and
 
 The window shows a large animated waveform while recording. Click **Start
 recording** or press the configured hotkey, speak, and press it again. The
-transcription appears in the window and is typed at the focused cursor. Press
+transcription appears in the window and can be typed into another app at the
+focused cursor. Dictmog never automatically types into its own window. Press
 **Esc** to exit. Temporary microphone recordings are deleted after each
 transcription attempt.
 
@@ -56,8 +58,8 @@ and click **Upload file** on the main screen. Dictmog transcribes the file
 locally and saves the text in History without typing it at the cursor. The
 original file is not changed or deleted. Only `.m4a` files are accepted.
 
-Completed transcriptions are stored locally in `dictmog-history.sqlite3`, a
-SQLite database inside the project directory. The **History** button opens a
+Completed transcriptions are stored locally in `dictmog-history.sqlite3`. See
+the platform setup below for its location. The **History** button opens a
 searchable list beside a transcript pane. Cleanup revisions are grouped under
 their dictation. Select an entry to read it, or double-click to copy its text.
 Select a dictation and choose **Edit** to open a larger, resizable editor. Remove
@@ -69,7 +71,8 @@ history** and confirm. Dictmog does not keep a copy of the audio.
 The **Settings** button currently controls the microphone, transcription
 language, cursor insertion, and start/stop hotkey. Microphones are saved by
 host API and device name rather than volatile device index. Settings are stored
-per user and survive restarts; the default hotkey is Right Alt.
+per user and survive restarts; the default hotkey is Right Alt (Right Option on
+macOS).
 
 Settings also accepts an OpenAI-compatible local AI server. For the current
 llama.cpp setup, first enable **local AI cleanup**, then use host `127.0.0.1`,
@@ -84,12 +87,50 @@ its additional instructions. Only one cleanup request runs at a time.
 
 ## Setup
 
+### macOS (Apple silicon)
+
+Use a Mac with an Apple M-series chip, macOS 15 or later, and native ARM64
+Python 3.12. Check the chip and macOS version in **Apple menu → About This
+Mac**. In a Terminal not running under Rosetta, run from the project directory:
+
+```bash
+./install.sh
+./run.sh
+```
+
+The Bash installer creates `.venv`, installs the macOS dependencies, and
+checks audio decoding and Metal GPU execution. It adds **Dictmog.app** to
+`~/Applications` with the Dictmog icon. Open it from Finder or use `./run.sh`.
+Use `--no-desktop` to skip the Finder launcher. The installer does not need
+`sudo`, extra Homebrew packages, or a separate `ffmpeg` executable. If Python
+3.12 is not on your `PATH`, use `PYTHON=/path/to/python3.12 ./install.sh`.
+If you move the project directory, rerun the installer to update the launcher.
+
+In **System Settings → Privacy & Security**, allow **Microphone** access when
+prompted, **Input Monitoring** for the global hotkey, and **Accessibility**
+for typing into other apps. Enable permissions for Dictmog or the application
+hosting it (for example, Terminal) as identified by macOS, then quit and reopen
+it. If you skip keyboard permissions, you can still use the recording buttons
+and copy the transcript.
+Use `./run.sh --no-type` to disable automatic typing.
+
+The first launch downloads the MLX Whisper Large v3 Turbo model from Hugging
+Face if it is not already cached. Transcription then runs locally on the GPU;
+the app displays **GPU (MLX)**. To use the CPU instead, run
+`./run.sh --device-type cpu`; it uses a separate Faster-Whisper model. If you
+pass `--model`, choose the model format for the selected backend.
+
+Settings, history, and temporary recordings are stored in
+`~/Library/Application Support/dictmog`. To recheck GPU availability without
+downloading a model, run `.venv/bin/python verify_audio_decode.py --mlx`.
+
 ### Windows (x64)
 
 Use an organization-approved 64-bit Python 3.12 installation. From PowerShell
 in the project directory, run `./install.ps1`. The installer creates `.venv`,
 installs the Windows dependency set, checks imports, and adds a per-user Start
-Menu shortcut. It needs no administrator rights. If your organization blocks
+Menu shortcut with the Dictmog icon. Rerun the installer to update an existing
+shortcut. It needs no administrator rights. If your organization blocks
 PowerShell scripts, follow its approved script-signing or deployment process;
 the installer does not change execution policy.
 
@@ -137,7 +178,8 @@ the Python dependencies, and registers dictmog in the application menu. Use
 `./install.sh --no-system-deps` when the system libraries are already present,
 or `./install.sh --no-desktop` when application-menu integration is not wanted.
 
-The SQLite history database is created automatically on first launch.
+The SQLite history database is created inside the project directory on first
+launch.
 
 ### Agentic installation prompt
 
@@ -149,6 +191,16 @@ Install dictmog on this computer using the instructions in README.md. First,
 identify the operating system, CPU architecture, Python version, graphics
 hardware, available microphone, and any organization-approved package source.
 Check what is already installed before changing the system.
+
+On macOS, require an Apple silicon Mac, macOS 15 or later, and native arm64
+Python 3.12 (not Rosetta). Use install.sh from a native terminal; set PYTHON
+to the approved Python 3.12 executable if needed. Do not use sudo. Run
+./run.sh or open Dictmog.app from ~/Applications to use the default MLX GPU
+backend. If Microphone, Input Monitoring, or Accessibility access is missing
+or requested, ask me to grant it to Dictmog or its host app in System Settings
+and relaunch. Do not
+bypass the permissions. If you cannot open a local desktop session, report
+which interactive checks I need to do.
 
 On Windows x64, use an approved Python 3.12 x64 installation. Check for the
 Microsoft Visual C++ runtime and working audio drivers. Use install.ps1 to
@@ -164,11 +216,11 @@ the required Ubuntu packages and Python dependencies into .venv. Use
 --no-system-deps only if those packages are already installed, and
 --no-desktop if I do not want an application launcher.
 
-The installers cannot provide Python itself on Windows, hardware drivers, the
-Windows Visual C++ runtime, or access to package and model downloads. Use the
-organization's approved methods for those prerequisites. Do not bypass
-company script or software policies. If a required prerequisite is unavailable,
-tell me exactly what is missing and stop at that step.
+The installers cannot provide Python itself on macOS or Windows, hardware
+drivers, the Windows Visual C++ runtime, or access to package and model
+downloads. Use the organization's approved methods for those prerequisites.
+Do not bypass company script or software policies. If a required prerequisite
+is unavailable, tell me exactly what is missing and stop at that step.
 
 After installing, run dependency checks, launch the app, and verify microphone
 capture, transcription, global hotkey, typing into another app, and (if

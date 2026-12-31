@@ -54,25 +54,33 @@ except ImportError as error:  # pragma: no cover - exercised on an uninstalled s
 
 from dictmog import (
     APP_DIR,
-    DEFAULT_MODEL,
     HOTKEY_OPTIONS,
     Config,
     DictMog,
+    add_model_arguments,
+    check_hotkey_permissions,
+    default_model,
     device_identity,
+    hotkey_label,
     key_matches_hotkey,
     microphone_arg,
     resolve_microphone,
 )
 from history import CleanupEntry, HistoryEntry, HistoryStore
-from settings import UserSettings, load_settings, save_settings
+from settings import UserSettings, load_settings, save_settings, settings_path
+
+
+APP_ICON = APP_DIR / {"win32": "dictmog.ico", "darwin": "dictmog.icns"}.get(sys.platform, "dictmog.svg")
 
 
 def default_data_dir() -> Path:
-    """Keep Windows work data outside the install directory."""
+    """Keep Windows and macOS work data outside the install directory."""
     if sys.platform == "win32":
         import os
 
         return Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "dictmog"
+    if sys.platform == "darwin":
+        return settings_path().parent
     return APP_DIR
 
 
@@ -838,7 +846,7 @@ class DictMogWindow(QMainWindow):
         self.ai_available = False
         self.latest_entry_id: int | None = engine.last_entry_id
         self.setWindowTitle("dictmog")
-        self.setWindowIcon(QIcon(str(APP_DIR / "dictmog.svg")))
+        self.setWindowIcon(QIcon(str(APP_ICON)))
         self.setMinimumSize(650, 610)
         self.resize(780, 720)
         self.setStyleSheet(
@@ -858,6 +866,9 @@ class DictMogWindow(QMainWindow):
         )
         self._build_ui()
         self.engine.set_event_handler(self._engine_event)
+        application = QApplication.instance()
+        application.applicationStateChanged.connect(self._application_state_changed)
+        self._application_state_changed(application.applicationState())
         self.exit_requested.connect(self.close)
         self.recording_toggle_requested.connect(self._toggle_recording)
         self.level_timer = QTimer(self)
@@ -868,6 +879,12 @@ class DictMogWindow(QMainWindow):
         self.loading.loaded.connect(self._model_ready)
         self.loading.failed.connect(self._model_failed)
         self.loading.start()
+
+    def _application_state_changed(self, state: Qt.ApplicationState) -> None:
+        if state == Qt.ApplicationState.ApplicationActive:
+            self.engine.typing_paused.set()
+        else:
+            self.engine.typing_paused.clear()
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -880,7 +897,7 @@ class DictMogWindow(QMainWindow):
         header = QHBoxLayout()
         header.addWidget(title)
         header.addStretch()
-        device = "GPU" if self.engine.config.device_type == "cuda" else "CPU"
+        device = {"cuda": "GPU", "mlx": "GPU (MLX)", "cpu": "CPU"}[self.engine.config.device_type]
         badge = QLabel(device)
         badge.setObjectName("deviceBadge")
         badge.setToolTip(f"Transcription device: {device}")
@@ -1026,7 +1043,7 @@ class DictMogWindow(QMainWindow):
             self.hint.setText(str(error))
 
     def hotkey_label(self) -> str:
-        return HOTKEY_OPTIONS.get(self.engine.config.hotkey, "Right Alt")
+        return hotkey_label(self.engine.config.hotkey)
 
     def _probe_ai(self) -> None:
         if not self.engine.config.local_ai_enabled:
@@ -1216,8 +1233,6 @@ class DictMogWindow(QMainWindow):
             self.hint.setText(f"Could not save settings: {error}")
 
     def _start_hotkeys(self) -> None:
-        from pynput import keyboard
-
         def listen() -> None:
             hotkey_down = False
 
@@ -1239,6 +1254,9 @@ class DictMogWindow(QMainWindow):
                     hotkey_down = False
 
             try:
+                check_hotkey_permissions()
+                from pynput import keyboard
+
                 with keyboard.Listener(on_press=on_press, on_release=on_release) as listener:
                     self.hotkey_listener = listener
                     listener.join()
@@ -1263,10 +1281,7 @@ class DictMogWindow(QMainWindow):
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="dictmog desktop application")
     parser.add_argument("--microphone", type=microphone_arg, default=None)
-    parser.add_argument("--sample-rate", type=int, default=44100)
-    parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--device-type", choices=("cuda", "cpu"), default="cpu" if sys.platform == "win32" else "cuda")
-    parser.add_argument("--compute-type", default="int8_float32")
+    add_model_arguments(parser, default_device="cpu" if sys.platform == "win32" else "cuda")
     parser.add_argument("--language")
     parser.add_argument("--output-dir", type=Path, default=default_data_dir() / "recordings")
     parser.add_argument("--history-db", type=Path, default=default_data_dir() / "dictmog-history.sqlite3")
@@ -1296,7 +1311,7 @@ def main(argv: list[str] | None = None) -> int:
     config = Config(
         microphone=configured_microphone,
         sample_rate=args.sample_rate,
-        model_name=args.model,
+        model_name=args.model or default_model(args.device_type),
         device_type=args.device_type,
         compute_type=args.compute_type,
         language=args.language if args.language is not None else saved_settings.language,
@@ -1313,7 +1328,7 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("dictmog")
     app.setDesktopFileName("dictmog")
-    app.setWindowIcon(QIcon(str(APP_DIR / "dictmog.svg")))
+    app.setWindowIcon(QIcon(str(APP_ICON)))
     window = DictMogWindow(DictMog(config))
     window.engine_event.connect(window._on_engine_event)
     window.show()

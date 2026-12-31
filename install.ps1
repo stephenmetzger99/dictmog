@@ -69,6 +69,7 @@ if (-not $NoDesktop) {
     $shortcut.TargetPath = Join-Path $venvDir 'Scripts\pythonw.exe'
     $shortcut.Arguments = '"' + (Join-Path $projectDir 'app.py') + '"' + $(if ($Gpu) { ' --device-type cuda' } else { '' })
     $shortcut.WorkingDirectory = $projectDir
+    $shortcut.IconLocation = (Join-Path $projectDir 'dictmog.ico') + ',0'
     $shortcut.Description = 'dictmog local dictation'
     $shortcut.Save()
     Write-Host "Start Menu shortcut: $shortcutPath"

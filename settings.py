@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 
+def default_microphone() -> int | None:
+    return None if os.name == "nt" or sys_platform() == "darwin" else 10
+
+
 @dataclass
 class UserSettings:
-    microphone: str | int | None = None if os.name == "nt" else 10
+    microphone: str | int | None = field(default_factory=default_microphone)
     language: str | None = None
     type_output: bool = True
     hotkey: str = "alt_r"
@@ -42,7 +46,7 @@ def load_settings() -> UserSettings:
     try:
         data: dict[str, Any] = json.loads(settings_path().read_text())
         return UserSettings(
-            microphone=data.get("microphone", None if os.name == "nt" else 10),
+            microphone=data.get("microphone", default_microphone()),
             language=data.get("language"),
             type_output=bool(data.get("type_output", True)),
             hotkey=str(data.get("hotkey", "alt_r")),

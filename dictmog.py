@@ -1,7 +1,7 @@
 """Local, push-to-dictate speech transcription.
 
-Right Alt starts and stops a recording. Once Faster-Whisper has transcribed the
-audio, the result is typed into whichever application currently has focus.
+Right Alt (Right Option on macOS) starts and stops a recording. Once Whisper
+has transcribed the audio, the result is typed into the focused application.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import os
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -22,13 +23,15 @@ import sounddevice as sd
 import soundfile as sf
 
 from history import HistoryStore
+from settings import settings_path
 
 
 APP_DIR = Path(__file__).resolve().parent
 DEFAULT_MODEL = "deepdml/faster-whisper-large-v3-turbo-ct2"
+DEFAULT_MLX_MODEL = "mlx-community/whisper-large-v3-turbo"
 HOTKEY_OPTIONS = {
-    "alt_r": "Right Alt",
-    "ctrl_r": "Right Ctrl",
+    "alt_r": "Right Option" if sys.platform == "darwin" else "Right Alt",
+    "ctrl_r": "Right Control" if sys.platform == "darwin" else "Right Ctrl",
     "f8": "F8",
     "f9": "F9",
     "f10": "F10",
@@ -39,7 +42,7 @@ _dll_directory_handles: list[Any] = []
 @dataclass(frozen=True)
 class Config:
     microphone: str | int | None
-    sample_rate: int
+    sample_rate: int | None
     model_name: str
     device_type: str
     compute_type: str
@@ -105,6 +108,10 @@ def transcript_text(segments: Any) -> str:
     return " ".join(segment.text.strip() for segment in segments if segment.text.strip())
 
 
+def hotkey_label(hotkey: str) -> str:
+    return HOTKEY_OPTIONS.get(hotkey, HOTKEY_OPTIONS["alt_r"])
+
+
 def key_matches_hotkey(key: Any, hotkey: str, keyboard_module: Any) -> bool:
     """Match configured hotkey names without exposing pynput to settings."""
     if hotkey == "alt_r" and os.name == "nt":
@@ -166,6 +173,48 @@ def preload_cuda_libraries() -> None:
                 break
 
 
+class MlxWhisper:
+    # The cached model must stay on the same thread as its MLX streams.
+    _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dictmog-mlx")
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+        self._worker.submit(self._load).result()
+
+    def _load(self) -> None:
+        import mlx.core as mx
+        from mlx_whisper.transcribe import ModelHolder
+
+        if not mx.metal.is_available():
+            raise RuntimeError("MLX cannot access the Apple GPU. Use native Python or launch with --device-type cpu.")
+        with mx.stream(mx.gpu):
+            # Warm the same model cache used by mlx_whisper.transcribe.
+            ModelHolder.get_model(self.model_name, mx.float16)
+
+    def transcribe(self, audio_file: Path, language: str | None) -> tuple[str, str, float]:
+        from faster_whisper.audio import decode_audio
+        from faster_whisper.vad import VadOptions, collect_chunks, get_speech_timestamps
+        from mlx_whisper.audio import SAMPLE_RATE
+
+        # Pass decoded samples to MLX so WAV and M4A work without an ffmpeg executable.
+        audio = decode_audio(str(audio_file), sampling_rate=SAMPLE_RATE)
+        duration = len(audio) / SAMPLE_RATE
+        speech = get_speech_timestamps(audio, VadOptions(), sampling_rate=SAMPLE_RATE)
+        if not speech:
+            return "", language or "", duration
+        chunks, _ = collect_chunks(audio, speech, sampling_rate=SAMPLE_RATE)
+        text, detected_language = self._worker.submit(self._decode, np.concatenate(chunks), language).result()
+        return text, detected_language, duration
+
+    def _decode(self, audio: np.ndarray, language: str | None) -> tuple[str, str]:
+        import mlx.core as mx
+        from mlx_whisper import transcribe
+
+        with mx.stream(mx.gpu):
+            result = transcribe(audio, path_or_hf_repo=self.model_name, language=language)
+        return result["text"].strip(), result["language"]
+
+
 class DictMog:
     def __init__(self, config: Config) -> None:
         self.config = config
@@ -173,6 +222,7 @@ class DictMog:
         self.history = HistoryStore(config.history_db)
         self.model: Any = None
         self.keyboard: Any = None
+        self.typing_paused = threading.Event()
         self.stream: sd.InputStream | None = None
         self.audio_frames: list[np.ndarray] = []
         self.audio_lock = threading.Lock()
@@ -196,18 +246,20 @@ class DictMog:
         self._notify = handler
 
     def load(self) -> None:
-        if self.config.device_type == "cuda":
-            preload_cuda_libraries()
-
-        from faster_whisper import WhisperModel
-
         print("Loading dictmog...")
         print(f"Loading model: {self.config.model_name}")
-        self.model = WhisperModel(
-            self.config.model_name,
-            device=self.config.device_type,
-            compute_type=self.config.compute_type,
-        )
+        if self.config.device_type == "mlx":
+            self.model = MlxWhisper(self.config.model_name)
+        else:
+            if self.config.device_type == "cuda":
+                preload_cuda_libraries()
+            from faster_whisper import WhisperModel
+
+            self.model = WhisperModel(
+                self.config.model_name,
+                device=self.config.device_type,
+                compute_type=self.config.compute_type,
+            )
 
         if self.config.type_output:
             from pynput.keyboard import Controller
@@ -251,7 +303,7 @@ class DictMog:
                 return
 
         self._notify("recording", active=True)
-        print(f"\nRecording... Press {HOTKEY_OPTIONS.get(self.config.hotkey, 'Right Alt')} to stop.")
+        print(f"\nRecording... Press {hotkey_label(self.config.hotkey)} to stop.")
 
     def stop_recording(self) -> None:
         with self.state_lock:
@@ -260,6 +312,9 @@ class DictMog:
             self.recording = False
             self.processing = True
             stream, self.stream = self.stream, None
+            sample_rate = self.config.sample_rate
+            if sample_rate is None:
+                sample_rate = round(stream.samplerate)
 
         try:
             stream.stop()
@@ -282,14 +337,15 @@ class DictMog:
         self.config.output_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         recording_path = self.config.output_dir / f"dictation-{timestamp}.wav"
-        sf.write(recording_path, audio, self.config.sample_rate)
+        sf.write(recording_path, audio, sample_rate)
 
-        print(f"Captured {len(audio) / self.config.sample_rate:.2f} seconds")
+        duration = len(audio) / sample_rate
+        print(f"Captured {duration:.2f} seconds")
         print(f"Saved: {recording_path}")
         self._start_transcription(
             recording_path,
             from_microphone=True,
-            duration_seconds=len(audio) / self.config.sample_rate,
+            duration_seconds=duration,
         )
 
     def import_voice_memo(self, audio_file: Path) -> None:
@@ -320,27 +376,29 @@ class DictMog:
         self, audio_file: Path, *, from_microphone: bool, duration_seconds: float | None = None
     ) -> None:
         try:
-            options: dict[str, Any] = {"beam_size": 5, "vad_filter": True}
-            if self.config.language:
-                options["language"] = self.config.language
-            segments, info = self.model.transcribe(str(audio_file), **options)
-            text = transcript_text(segments)
+            if self.config.device_type == "mlx":
+                text, language, audio_duration = self.model.transcribe(audio_file, self.config.language)
+            else:
+                options: dict[str, Any] = {"beam_size": 5, "vad_filter": True}
+                if self.config.language:
+                    options["language"] = self.config.language
+                segments, info = self.model.transcribe(str(audio_file), **options)
+                text, language, audio_duration = transcript_text(segments), info.language, info.duration
 
             if not text:
                 self.last_transcript = ""
-                self._notify("transcript", text="", language=info.language, imported=not from_microphone)
+                self._notify("transcript", text="", language=language, imported=not from_microphone)
                 print("No speech detected.")
                 return
 
             self.last_transcript = text
-            self.last_language = info.language
-            duration = info.duration if duration_seconds is None else duration_seconds
-            entry = self.history.add(text, info.language, duration)
+            self.last_language = language
+            duration = audio_duration if duration_seconds is None else duration_seconds
+            entry = self.history.add(text, language, duration)
             self.last_entry_id = entry.entry_id
-            self._notify("transcript", text=text, language=info.language, entry_id=entry.entry_id)
-            print(f"\n{text}\nLanguage: {info.language}")
-            if from_microphone and self.keyboard is not None:
-                self.type_text(text + " ")
+            self._notify("transcript", text=text, language=language, entry_id=entry.entry_id)
+            print(f"\n{text}\nLanguage: {language}")
+            if from_microphone and self.type_text(text + " "):
                 print("Typed at cursor.")
         except Exception as error:
             self.last_error = str(error)
@@ -357,22 +415,34 @@ class DictMog:
             self._notify("ready")
             print("Ready for next recording.\n")
 
-    def type_text(self, text: str) -> None:
+    def type_text(self, text: str) -> bool:
+        if self.keyboard is None or self.typing_paused.is_set():
+            return False
+        if sys.platform == "darwin":
+            from HIServices import AXIsProcessTrusted
+
+            if not AXIsProcessTrusted():
+                raise RuntimeError("Enable Accessibility for Dictmog or its host app to type at the cursor.")
         # A tiny interval prevents some Electron applications from dropping
         # simulated key events during long dictations.
         for character in text:
-            self.keyboard.type(character)
+            keyboard = self.keyboard
+            if keyboard is None or self.typing_paused.is_set():
+                return False
+            keyboard.type(character)
             if self.config.typing_interval:
                 time.sleep(self.config.typing_interval)
+        return True
 
     def run(self) -> None:
         from pynput import keyboard
 
+        check_hotkey_permissions()
         self.load()
         microphone_name = sd.query_devices(self.microphone, "input")["name"]
         print(f"Microphone: {microphone_name}")
         print("\ndictmog ready.")
-        print(f"{HOTKEY_OPTIONS.get(self.config.hotkey, 'Right Alt')}: start / stop recording")
+        print(f"{hotkey_label(self.config.hotkey)}: start / stop recording")
         print("Esc: exit\n")
 
         def on_press(key: Any) -> bool | None:
@@ -401,22 +471,44 @@ class DictMog:
             self.worker.join()
 
 
+def check_hotkey_permissions() -> None:
+    if sys.platform == "darwin":
+        from Quartz import CGPreflightListenEventAccess
+
+        if not CGPreflightListenEventAccess():
+            raise RuntimeError("Enable Input Monitoring for Dictmog or its host app, then relaunch.")
+
+
+def add_model_arguments(parser: argparse.ArgumentParser, *, default_device: str) -> None:
+    macos = sys.platform == "darwin"
+    parser.add_argument("--sample-rate", type=int, default=None if macos else 44100)
+    parser.add_argument("--model", help="model repo or local path in the selected backend's format")
+    parser.add_argument(
+        "--device-type", choices=("mlx", "cpu") if macos else ("cuda", "cpu"),
+        default="mlx" if macos else default_device,
+    )
+    parser.add_argument("--compute-type", default="int8_float32", help="Faster-Whisper compute type (CPU/CUDA)")
+
+
+def default_model(device_type: str) -> str:
+    return DEFAULT_MLX_MODEL if device_type == "mlx" else DEFAULT_MODEL
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-devices", action="store_true", help="list audio devices and exit")
+    default_microphone = os.environ.get("DICTMOG_MICROPHONE", None if sys.platform == "darwin" else "10")
     parser.add_argument(
         "--microphone",
         type=microphone_arg,
-        default=microphone_arg(os.environ.get("DICTMOG_MICROPHONE", "10")),
-        help="input device index or unique name fragment (default: 10)",
+        default=microphone_arg(default_microphone) if default_microphone is not None else None,
+        help="input device index or unique name fragment",
     )
-    parser.add_argument("--sample-rate", type=int, default=44100)
-    parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--device-type", choices=("cuda", "cpu"), default="cuda")
-    parser.add_argument("--compute-type", default="int8_float32")
+    add_model_arguments(parser, default_device="cuda")
+    data_dir = settings_path().parent if sys.platform == "darwin" else APP_DIR
     parser.add_argument("--language", help="lock transcription language, such as en")
-    parser.add_argument("--output-dir", type=Path, default=APP_DIR / "recordings")
-    parser.add_argument("--history-db", type=Path, default=APP_DIR / "dictmog-history.sqlite3")
+    parser.add_argument("--output-dir", type=Path, default=data_dir / "recordings")
+    parser.add_argument("--history-db", type=Path, default=data_dir / "dictmog-history.sqlite3")
     parser.add_argument("--no-type", action="store_true", help="print transcription without typing it")
     parser.add_argument("--hotkey", choices=tuple(HOTKEY_OPTIONS), default="alt_r")
     parser.add_argument("--typing-interval", type=float, default=0.001)
@@ -432,7 +524,7 @@ def main(argv: list[str] | None = None) -> int:
     config = Config(
         microphone=args.microphone,
         sample_rate=args.sample_rate,
-        model_name=args.model,
+        model_name=args.model or default_model(args.device_type),
         device_type=args.device_type,
         compute_type=args.compute_type,
         language=args.language,
